@@ -12,6 +12,8 @@ import com.zimdugo.common.util.HangulUtils;
 import com.zimdugo.locker.domain.search.LockerSearchCandidate;
 import com.zimdugo.locker.domain.search.LockerSearchFilter;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,6 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -33,6 +37,7 @@ import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.client.elc.NativeQuery;
 import org.springframework.data.elasticsearch.core.IndexOperations;
 import org.springframework.data.elasticsearch.core.geo.GeoPoint;
+import org.springframework.data.elasticsearch.core.index.Settings;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.images.builder.ImageFromDockerfile;
@@ -41,13 +46,18 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
  * 영문 보관함 이름 검색 재현율 측정.
- * 자동완성 필드만 쓰던 검색과 현재 검색(자동완성 + 언어별 원본 매칭 필드)을 같은 질의 세트로 비교한다.
+ * 자동완성 색인의 edge_ngram max_gram이 20이던 때와 현재 설정을 같은 질의 세트로 비교한다.
+ * 설정마다 자동완성 필드만 쓰던 검색과 현재 검색(자동완성 + 언어별 원본 매칭 필드)을 함께 잰다.
  * 결과는 build/reports/search/locker-search-recall.md 에 기록된다.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class LockerSearchRecallTest {
 
     private static final int TOP_K = 10;
+    private static final int PREVIOUS_MAX_GRAM = 20;
+    private static final String SETTINGS_PATH = "/elasticsearch/locker-suggest-settings.json";
+    private static final Pattern MAX_GRAM_PATTERN = Pattern.compile("\"max_gram\"\\s*:\\s*(\\d+)");
+    private static final int LONG_KOREAN_PLACE_INDEX = 6;
     private static final double SEOUL_LAT = 37.5665;
     private static final double SEOUL_LNG = 126.9780;
 
@@ -111,11 +121,19 @@ class LockerSearchRecallTest {
 
     private static void setUp(ElasticsearchOperations operations) {
         template = operations;
+        CurrentRequestLanguage language = mock(CurrentRequestLanguage.class);
+        given(language.resolve()).willReturn(SupportedLanguage.ENGLISH);
+        adapter = new LockerSearchCandidateReaderAdapter(template, language);
+    }
+
+    /** 운영 동기화와 같은 방식(설정 파일 + 문서 매핑)으로 색인을 만들되 max_gram만 바꿔 끼운다. */
+    private static void recreateIndex(int maxGram) throws IOException {
         IndexOperations indexOps = template.indexOps(LockerSuggestDocument.class);
         if (indexOps.exists()) {
             indexOps.delete();
         }
-        indexOps.createWithMapping();
+        String settings = MAX_GRAM_PATTERN.matcher(settingsJson()).replaceFirst("\"max_gram\": " + maxGram);
+        indexOps.create(Settings.parse(settings), indexOps.createMapping());
 
         List<LockerSuggestDocument> documents = new ArrayList<>();
         for (int i = 0; i < PLACES.length; i++) {
@@ -123,14 +141,21 @@ class LockerSearchRecallTest {
         }
         template.save(documents);
         indexOps.refresh();
-
-        CurrentRequestLanguage language = mock(CurrentRequestLanguage.class);
-        given(language.resolve()).willReturn(SupportedLanguage.ENGLISH);
-        adapter = new LockerSearchCandidateReaderAdapter(template, language);
     }
 
-    @Test
-    void 영문_이름_검색_재현율() {
+    private static String settingsJson() throws IOException {
+        try (InputStream in = LockerSearchRecallTest.class.getResourceAsStream(SETTINGS_PATH)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static int configuredMaxGram() throws IOException {
+        Matcher matcher = MAX_GRAM_PATTERN.matcher(settingsJson());
+        assertThat(matcher.find()).isTrue();
+        return Integer.parseInt(matcher.group(1));
+    }
+
+    private static void withElasticsearch(TestBody body) {
         new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
                 ElasticsearchRestClientAutoConfiguration.class,
@@ -140,11 +165,79 @@ class LockerSearchRecallTest {
                 + ELASTICSEARCH.getHost() + ":" + ELASTICSEARCH.getMappedPort(9200))
             .run(context -> {
                 setUp(context.getBean(ElasticsearchOperations.class));
-                measureRecall();
+                body.run();
             });
     }
 
+    @FunctionalInterface
+    private interface TestBody {
+        void run() throws IOException;
+    }
+
+    @Test
+    void 영문_이름_검색_재현율() {
+        withElasticsearch(this::measureRecall);
+    }
+
+    /**
+     * 자모 분해 필드로만 찾을 수 있는 질의(마지막 글자를 받침 없이 입력한 상태)로 확인한다.
+     * 분해한 문자열은 분석기를 거친 뒤에도 글자 수보다 길어, max_gram이 20이면 긴 한글 이름에서 조각이 끊긴다.
+     */
+    @Test
+    void 자모_분해_필드는_20자를_넘는_긴_한글_이름도_찾는다() {
+        long placeId = LONG_KOREAN_PLACE_INDEX + 1L;
+        String typing = PLACES[LONG_KOREAN_PLACE_INDEX][0] + " 물품보과";
+
+        withElasticsearch(() -> {
+            recreateIndex(PREVIOUS_MAX_GRAM);
+            assertThat(currentSearch(typing)).doesNotContain(placeId);
+
+            recreateIndex(configuredMaxGram());
+            assertThat(currentSearch(typing)).contains(placeId);
+        });
+    }
+
     private void measureRecall() throws IOException {
+        int maxGram = configuredMaxGram();
+        Measurement previous = measure(PREVIOUS_MAX_GRAM);
+        Measurement current = measure(maxGram);
+
+        REPORT.clear();
+        REPORT.add("# 영문 보관함 이름 검색 재현율 (Recall@" + TOP_K + ")");
+        REPORT.add("");
+        REPORT.add("- 장소 " + PLACES.length + "곳 (한글 이름 + 영문 번역), 질의 유형별로 정답 장소가 상위 " + TOP_K + "건에 포함되는 비율");
+        REPORT.add("- 자동완성 색인의 edge_ngram max_gram " + PREVIOUS_MAX_GRAM + "(변경 전)과 "
+            + maxGram + "(현재 설정)에서 같은 질의를 실행");
+        REPORT.add("");
+        REPORT.add(String.format("| 질의 유형 | 질의 수 | max_gram %1$d, 자동완성 필드만 | max_gram %1$d, 현재 검색 "
+            + "| max_gram %2$d, 자동완성 필드만 | max_gram %2$d, 현재 검색 |", PREVIOUS_MAX_GRAM, maxGram));
+        REPORT.add("| --- | ---: | ---: | ---: | ---: | ---: |");
+        for (String type : previous.baselineHitsByType().keySet()) {
+            REPORT.add(String.format("| %s | %d | %s | %s | %s | %s |", type, PLACES.length,
+                pct(previous.baselineHitsByType().get(type), PLACES.length),
+                pct(previous.currentHitsByType().get(type), PLACES.length),
+                pct(current.baselineHitsByType().get(type), PLACES.length),
+                pct(current.currentHitsByType().get(type), PLACES.length)));
+        }
+        REPORT.add(String.format("| 합계 | %d | %s | %s | %s | %s |", previous.total(),
+            pct(previous.baselineHits(), previous.total()), pct(previous.currentHits(), previous.total()),
+            pct(current.baselineHits(), current.total()), pct(current.currentHits(), current.total())));
+        REPORT.add("");
+        REPORT.add("max_gram " + PREVIOUS_MAX_GRAM + ", 자동완성 필드만 쓸 때 놓친 질의: " + previous.baselineMisses());
+        REPORT.add("");
+        REPORT.add("max_gram " + PREVIOUS_MAX_GRAM + ", 현재 검색에서 놓친 질의: " + previous.currentMisses());
+        REPORT.add("");
+        REPORT.add("max_gram " + maxGram + ", 자동완성 필드만 쓸 때 놓친 질의: " + current.baselineMisses());
+        REPORT.add("");
+        REPORT.add("max_gram " + maxGram + ", 현재 검색에서 놓친 질의: " + current.currentMisses());
+        write();
+
+        assertThat(current.currentHits()).isGreaterThanOrEqualTo(previous.currentHits());
+        assertThat(current.currentHits()).isEqualTo(current.total());
+    }
+
+    private Measurement measure(int maxGram) throws IOException {
+        recreateIndex(maxGram);
         Map<String, Function<String, String>> queryTypes = new LinkedHashMap<>();
         queryTypes.put("전체 이름", name -> name);
         queryTypes.put("전체 이름 소문자", name -> name.toLowerCase());
@@ -155,16 +248,9 @@ class LockerSearchRecallTest {
         });
         queryTypes.put("Station 제외", name -> name.replace(" Station", ""));
 
-        REPORT.add("# 영문 보관함 이름 검색 재현율 (Recall@" + TOP_K + ")");
-        REPORT.add("");
-        REPORT.add("- 장소 " + PLACES.length + "곳 (한글 이름 + 영문 번역), 질의 유형별로 정답 장소가 상위 " + TOP_K + "건에 포함되는 비율");
-        REPORT.add("");
-        REPORT.add("| 질의 유형 | 질의 수 | 자동완성 필드만 | 현재 검색 |");
-        REPORT.add("| --- | ---: | ---: | ---: |");
-
         int total = 0;
-        int baselineHits = 0;
-        int currentHits = 0;
+        Map<String, Integer> baselineHitsByType = new LinkedHashMap<>();
+        Map<String, Integer> currentHitsByType = new LinkedHashMap<>();
         List<String> currentMisses = new ArrayList<>();
         List<String> baselineMisses = new ArrayList<>();
         for (Map.Entry<String, Function<String, String>> type : queryTypes.entrySet()) {
@@ -185,19 +271,28 @@ class LockerSearchRecallTest {
                 }
             }
             total += PLACES.length;
-            baselineHits += typeBaseline;
-            currentHits += typeCurrent;
-            REPORT.add(String.format("| %s | %d | %s | %s |", type.getKey(), PLACES.length,
-                pct(typeBaseline, PLACES.length), pct(typeCurrent, PLACES.length)));
+            baselineHitsByType.put(type.getKey(), typeBaseline);
+            currentHitsByType.put(type.getKey(), typeCurrent);
         }
-        REPORT.add(String.format("| 합계 | %d | %s | %s |", total, pct(baselineHits, total), pct(currentHits, total)));
-        REPORT.add("");
-        REPORT.add("자동완성 필드만 쓸 때 놓친 질의: " + baselineMisses.stream().distinct().toList());
-        REPORT.add("");
-        REPORT.add("현재 검색에서 놓친 질의: " + currentMisses.stream().distinct().toList());
-        write();
+        return new Measurement(total, baselineHitsByType, currentHitsByType,
+            baselineMisses.stream().distinct().toList(), currentMisses.stream().distinct().toList());
+    }
 
-        assertThat(currentHits).isGreaterThanOrEqualTo(baselineHits);
+    private record Measurement(
+        int total,
+        Map<String, Integer> baselineHitsByType,
+        Map<String, Integer> currentHitsByType,
+        List<String> baselineMisses,
+        List<String> currentMisses
+    ) {
+
+        int baselineHits() {
+            return baselineHitsByType.values().stream().mapToInt(Integer::intValue).sum();
+        }
+
+        int currentHits() {
+            return currentHitsByType.values().stream().mapToInt(Integer::intValue).sum();
+        }
     }
 
     private static List<Long> currentSearch(String query) {

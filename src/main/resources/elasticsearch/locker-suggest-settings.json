@@ -16,7 +16,7 @@
       "autocomplete_filter": {
         "type": "edge_ngram",
         "min_gram": 1,
-        "max_gram": 20
+        "max_gram": 100
       },
       "icu_normalizer_filter": {
         "type": "icu_normalizer",
