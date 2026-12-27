@@ -15,9 +15,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import nl.martijndwars.webpush.Encoding;
 import nl.martijndwars.webpush.Notification;
 import nl.martijndwars.webpush.PushService;
 import org.apache.http.HttpResponse;
+import org.apache.http.nio.client.HttpAsyncClient;
 import org.springframework.stereotype.Component;
 
 @Slf4j
@@ -32,6 +34,7 @@ public class WebPushJavaSender implements WebPushSender {
     private static final int TIMEOUT_STATUS = -1;
 
     private final WebPushServiceFactory webPushServiceFactory;
+    private final HttpAsyncClient webPushHttpClient;
     private final ObjectMapper objectMapper;
     private final PushReminderDispatchProperties properties;
 
@@ -52,7 +55,10 @@ public class WebPushJavaSender implements WebPushSender {
                 .payload(payload(type, lockerId, subscription.locale(), lockerName))
                 .ttl(properties.getDeliveryTtlSeconds())
                 .build();
-            return toResult(awaitResponse(pushService.sendAsync(notification)));
+            // PushService.sendAsync는 보낼 때마다 HTTP 클라이언트를 새로 만들므로 요청만 만들고 공유 클라이언트로 보낸다.
+            return toResult(awaitResponse(
+                webPushHttpClient.execute(pushService.preparePost(notification, Encoding.AES128GCM), null)
+            ));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return WebPushSendResult.RETRYABLE_FAILURE;

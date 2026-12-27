@@ -56,6 +56,8 @@ dependencies {
     implementation("nl.martijndwars:web-push:5.1.2")
     implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
     implementation("org.bitbucket.b_c:jose4j:0.7.9")
+    // web-push가 실행 시점에만 노출하는 HTTP 클라이언트로, 공유 클라이언트를 직접 만들기 위해 같은 버전을 선언한다.
+    implementation("org.apache.httpcomponents:httpasyncclient:4.1.5")
 
     // Jackson
     implementation("com.fasterxml.jackson.core:jackson-databind")
