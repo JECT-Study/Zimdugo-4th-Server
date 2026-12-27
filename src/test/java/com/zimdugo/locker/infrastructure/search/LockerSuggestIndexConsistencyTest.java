@@ -1,6 +1,7 @@
 package com.zimdugo.locker.infrastructure.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zimdugo.admin.i18n.LockerContentI18nAdminService;
 import com.zimdugo.admin.i18n.LockerContentI18nIndexListener;
@@ -10,6 +11,7 @@ import com.zimdugo.admin.locker.dto.AdminLockerCommand;
 import com.zimdugo.admin.translation.LockerReportTranslationDraftGenerator;
 import com.zimdugo.common.config.JpaAuditingConfig;
 import com.zimdugo.common.i18n.SupportedLanguage;
+import com.zimdugo.core.exception.BusinessException;
 import com.zimdugo.locker.domain.locker.IndoorOutdoorType;
 import com.zimdugo.locker.domain.locker.LockerType;
 import com.zimdugo.locker.infrastructure.persistence.LockerDetailEntity;
@@ -224,6 +226,20 @@ class LockerSuggestIndexConsistencyTest {
 
         assertThat(englishPlaceNames(place)).containsOnly("During Sync ENGLISH");
         assertThat(lockerCounts(place)).containsExactly(2, 2);
+    }
+
+    @Test
+    void alias_전환_응답만_실패해도_검색과_이후_갱신이_계속된다() {
+        PROXY.loseNextAliasResponse();
+        assertThatThrownBy(syncService::syncAtStartup).isInstanceOf(BusinessException.class);
+
+        assertThat(lockerCounts(place)).containsExactly(3, 3, 3);
+
+        i18nAdminService.replacePlace(place.getId(), placeNames("After Switch"));
+        assertThat(englishPlaceNames(place)).hasSize(3).containsOnly("After Switch ENGLISH");
+
+        syncService.syncAtStartup();
+        assertThat(englishPlaceNames(place)).hasSize(3).containsOnly("After Switch ENGLISH");
     }
 
     @Test

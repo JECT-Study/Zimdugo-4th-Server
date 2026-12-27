@@ -84,7 +84,9 @@ public class LockerSuggestIndexSyncService {
             log.error("검색 인덱스 동기화 실패: DB 조회 중 오류 발생 [사유: {}]", e.getMessage());
             throw new BusinessException(ErrorCode.INDEX_SYNC_FAILED, e);
         } catch (Exception e) {
-            deleteIndexQuietly(targetIndex);
+            if (!(e instanceof AliasSwitchUnconfirmedException)) {
+                deleteIndexQuietly(targetIndex);
+            }
             log.error("검색 인덱스 동기화 실패: 알 수 없는 오류 [종류: {}, 사유: {}]",
                 e.getClass().getSimpleName(), e.getMessage());
             throw new BusinessException(ErrorCode.INDEX_SYNC_FAILED, e);
@@ -232,8 +234,18 @@ public class LockerSuggestIndexSyncService {
             );
         }
         actions.add(new AliasAction.Add(aliasParameters(targetIndex, INDEX_ALIAS, true)));
-        if (!targetIndexOperations.alias(actions)) {
-            throw new BusinessException(ErrorCode.INDEX_SYNC_FAILED);
+        requestAliasSwitch(targetIndexOperations, actions);
+    }
+
+    private void requestAliasSwitch(IndexOperations targetIndexOperations, AliasActions actions) {
+        boolean acknowledged;
+        try {
+            acknowledged = targetIndexOperations.alias(actions);
+        } catch (RuntimeException e) {
+            throw new AliasSwitchUnconfirmedException(e);
+        }
+        if (!acknowledged) {
+            throw new AliasSwitchUnconfirmedException(null);
         }
     }
 
@@ -334,5 +346,15 @@ public class LockerSuggestIndexSyncService {
         }
         IndexSyncDataHolder holder = loadSyncData(projections);
         return LockerSuggestDocumentMapper.toDocuments(projections, holder);
+    }
+
+    /**
+     * 전환 요청은 보냈지만 성공했는지 확인하지 못한 상태. 응답만 실패하고 전환은 됐을 수 있어 새 색인을 지우면 안 된다.
+     * 쓰이지 않고 남은 색인은 다음 기동의 {@link #cleanUpOldIndices}가 지운다.
+     */
+    private static final class AliasSwitchUnconfirmedException extends RuntimeException {
+        private AliasSwitchUnconfirmedException(Throwable cause) {
+            super("alias 전환 결과를 확인하지 못해 새 색인을 남겨 둡니다.", cause);
+        }
     }
 }
