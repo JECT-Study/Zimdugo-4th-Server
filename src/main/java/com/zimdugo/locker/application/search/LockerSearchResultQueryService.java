@@ -10,11 +10,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 트랜잭션을 열지 않는다. 여기서 열면 Elasticsearch 응답을 기다리는 동안 커넥션을 쥐고,
+ * 검색어 기록(REQUIRES_NEW)이 두 번째 커넥션을 요구해 동시 검색끼리 서로 막는다.
+ */
 @Slf4j
 @Service
-@Transactional(readOnly = true)
 @RequiredArgsConstructor
 public class LockerSearchResultQueryService {
 

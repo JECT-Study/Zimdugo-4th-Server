@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 
 
@@ -26,7 +27,9 @@ public class LockerPlaceLockerReaderAdapter implements LockerPlaceLockerReader {
 
     private final LockerRepository lockerRepository;
 
+    // 보관함과 크기 조회가 커넥션을 한 번만 얻도록 묶는다. 검색 서비스는 트랜잭션 없이 이 메서드를 호출한다.
     @Override
+    @Transactional(readOnly = true)
     public Map<Long, List<LockerPlaceLocker>> readByPlaceIds(
         double latitude,
         double longitude,
