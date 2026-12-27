@@ -29,6 +29,7 @@ class ElasticsearchProxy implements AutoCloseable {
     private final HttpServer server;
     private volatile String target;
     private volatile boolean down;
+    private volatile boolean loseAliasResponse;
 
     ElasticsearchProxy() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -52,6 +53,11 @@ class ElasticsearchProxy implements AutoCloseable {
 
     void setDown(boolean down) {
         this.down = down;
+    }
+
+    /** 다음 alias 전환 요청은 Elasticsearch에서 처리되지만 응답은 실패한다. */
+    void loseNextAliasResponse() {
+        loseAliasResponse = true;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
@@ -87,6 +93,12 @@ class ElasticsearchProxy implements AutoCloseable {
                 exchange.getResponseHeaders().put(name, values);
             }
         });
+        if (loseAliasResponse && exchange.getRequestURI().getPath().endsWith("_aliases")) {
+            loseAliasResponse = false;
+            exchange.getResponseHeaders().clear();
+            exchange.sendResponseHeaders(503, -1);
+            return;
+        }
         boolean hasBody = response.body().length > 0;
         exchange.sendResponseHeaders(response.statusCode(), hasBody ? response.body().length : -1);
         if (hasBody) {

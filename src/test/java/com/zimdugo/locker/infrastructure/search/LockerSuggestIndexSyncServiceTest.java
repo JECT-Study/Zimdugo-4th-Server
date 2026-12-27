@@ -25,6 +25,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.IndexInformation;
@@ -204,6 +205,37 @@ class LockerSuggestIndexSyncServiceTest {
 
         verify(versionedIndexOperations, never()).alias(any(AliasActions.class));
         verify(versionedIndexOperations).delete();
+    }
+
+    @Test
+    @DisplayName("alias 전환 응답이 실패하면 전환됐을 수 있으므로 새 인덱스를 지우지 않는다")
+    void keepsNewIndexWhenAliasSwitchResponseFails() {
+        givenIndexCreated();
+        given(versionedIndexOperations.alias(any(AliasActions.class)))
+            .willThrow(new DataAccessResourceFailureException("response timeout"));
+
+        assertThatThrownBy(syncService::syncAtStartup).isInstanceOf(BusinessException.class);
+
+        verify(versionedIndexOperations, never()).delete();
+    }
+
+    @Test
+    @DisplayName("alias 전환이 확인되지 않아도 새 인덱스를 지우지 않는다")
+    void keepsNewIndexWhenAliasSwitchIsNotAcknowledged() {
+        givenIndexCreated();
+        given(versionedIndexOperations.alias(any(AliasActions.class))).willReturn(false);
+
+        assertThatThrownBy(syncService::syncAtStartup).isInstanceOf(BusinessException.class);
+
+        verify(versionedIndexOperations, never()).delete();
+    }
+
+    private void givenIndexCreated() {
+        given(lockerRepository.findAllForSuggestIndex()).willReturn(List.of());
+        given(entityIndexOperations.createSettings()).willReturn(settings);
+        given(entityIndexOperations.createMapping()).willReturn(mapping);
+        given(versionedIndexOperations.create(settings, mapping)).willReturn(true);
+        lenient().when(versionedIndexOperations.exists()).thenReturn(true);
     }
 
     @Test
