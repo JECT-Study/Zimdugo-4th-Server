@@ -25,7 +25,6 @@ class PublicationStatusRepositoryQueryTest {
             ACTIVE_LOCKER,
             ACTIVE_PLACE
         );
-        assertQueryContains(LockerRepository.class, "findPlaceIdsByLockerIds", "publicationStatus");
         assertQueryContains(LockerRepository.class, "findByPlaceIds", ACTIVE_LOCKER, ACTIVE_PLACE);
     }
 

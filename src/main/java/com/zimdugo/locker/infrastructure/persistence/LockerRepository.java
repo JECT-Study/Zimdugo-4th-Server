@@ -429,16 +429,6 @@ public interface LockerRepository extends JpaRepository<LockerEntity, Long> {
         @Param("placeIds") List<Long> placeIds
     );
 
-    @Query("""
-        SELECT DISTINCT l.place.id
-        FROM LockerEntity l
-        WHERE l.id IN :lockerIds
-          AND l.place IS NOT NULL
-          AND l.publicationStatus = com.zimdugo.locker.domain.publication.PublicationStatus.ACTIVE
-          AND l.place.publicationStatus = com.zimdugo.locker.domain.publication.PublicationStatus.ACTIVE
-        """)
-    List<Long> findPlaceIdsByLockerIds(@Param("lockerIds") List<Long> lockerIds);
-
     boolean existsByIdAndPublicationStatus(Long id, PublicationStatus publicationStatus);
 
     @Query(value = """

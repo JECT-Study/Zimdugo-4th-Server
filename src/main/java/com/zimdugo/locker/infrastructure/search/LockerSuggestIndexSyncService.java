@@ -13,12 +13,9 @@ import com.zimdugo.locker.infrastructure.persistence.LockerAliasEntity;
 import com.zimdugo.locker.infrastructure.persistence.PlaceAliasEntity;
 import com.zimdugo.locker.infrastructure.persistence.LockerTranslationEntity;
 import com.zimdugo.locker.infrastructure.persistence.PlaceTranslationEntity;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -35,6 +32,9 @@ import org.springframework.data.elasticsearch.core.index.AliasActionParameters;
 import org.springframework.data.elasticsearch.core.index.AliasActions;
 import org.springframework.data.elasticsearch.core.index.AliasData;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
+import org.springframework.data.elasticsearch.core.query.Criteria;
+import org.springframework.data.elasticsearch.core.query.CriteriaQuery;
+import org.springframework.data.elasticsearch.core.query.DeleteQuery;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,7 +51,6 @@ public class LockerSuggestIndexSyncService {
     private static final int MILLIS_IN_SECOND = 1000;
 
     private final LockerRepository lockerRepository;
-    private final LockerSuggestSearchRepository lockerSuggestSearchRepository;
     private final ElasticsearchOperations elasticsearchOperations;
     private final LockerAliasRepository lockerAliasRepository;
     private final PlaceAliasRepository placeAliasRepository;
@@ -85,36 +84,14 @@ public class LockerSuggestIndexSyncService {
     }
 
     @Transactional(readOnly = true)
-    public void reindexPlace(Long placeId) {
-        reindexPlaces(placeId == null ? List.of() : List.of(placeId));
-    }
-
-    @Transactional(readOnly = true)
     public void reindexPlaces(Collection<Long> placeIds) {
-        List<Long> targets = distinctIds(placeIds);
+        List<Long> targets = placeIds.stream().distinct().toList();
         if (targets.isEmpty()) {
             return;
         }
 
         ensureAlias();
-        lockerSuggestSearchRepository.deleteByPlaceIdIn(targets);
-        saveDocuments(toDocuments(lockerRepository.findAllForSuggestIndexByPlaceIds(targets)));
-    }
-
-    @Transactional(readOnly = true)
-    public void reindexLocker(Long lockerId) {
-        reindexLockers(lockerId == null ? List.of() : List.of(lockerId));
-    }
-
-    @Transactional(readOnly = true)
-    public void reindexLockers(Collection<Long> lockerIds) {
-        List<Long> targets = distinctIds(lockerIds);
-        if (targets.isEmpty()) {
-            return;
-        }
-
-        lockerSuggestSearchRepository.deleteAllById(targets.stream().map(String::valueOf).toList());
-        reindexPlaces(lockerRepository.findPlaceIdsByLockerIds(targets));
+        replacePlaceDocuments(targets, IndexCoordinates.of(INDEX_ALIAS));
     }
 
     private void ensureAlias() {
@@ -129,13 +106,24 @@ public class LockerSuggestIndexSyncService {
         return aliasIndexOperations.exists() && hasWriteAlias(aliasIndexOperations);
     }
 
-    private void saveDocuments(List<LockerSuggestDocument> documents) {
-        if (documents.isEmpty()) {
-            log.warn("동기화할 보관함 데이터가 없습니다.");
-            return;
+    /** 새 문서를 먼저 덮어쓴 뒤 더 이상 없는 문서만 지워, 저장에 실패해도 기존 문서가 남게 한다. */
+    private void replacePlaceDocuments(List<Long> placeIds, IndexCoordinates index) {
+        List<LockerSuggestDocument> documents = toDocuments(
+            lockerRepository.findAllForSuggestIndexByPlaceIds(placeIds)
+        );
+        Criteria staleDocuments = new Criteria("placeId").in(placeIds);
+        if (!documents.isEmpty()) {
+            elasticsearchOperations.save(documents, index);
+            staleDocuments = staleDocuments.and("lockerId")
+                .notIn(documents.stream().map(LockerSuggestDocument::getLockerId).toList());
         }
-        lockerSuggestSearchRepository.saveAll(documents);
-        log.info("보관함 검색 인덱스 동기화 완료: {}건", documents.size());
+        elasticsearchOperations.delete(
+            DeleteQuery.builder(new CriteriaQuery(staleDocuments)).build(),
+            LockerSuggestDocument.class,
+            index
+        );
+        elasticsearchOperations.indexOps(index).refresh();
+        log.info("장소 검색 문서 갱신 완료: 장소 {}, 문서 {}건", placeIds, documents.size());
     }
 
     private void rebuildAndSwitchAlias(String targetIndex, List<LockerSuggestDocument> documents) {
@@ -314,12 +302,5 @@ public class LockerSuggestIndexSyncService {
         }
         IndexSyncDataHolder holder = loadSyncData(projections);
         return LockerSuggestDocumentMapper.toDocuments(projections, holder);
-    }
-
-    private List<Long> distinctIds(Collection<Long> ids) {
-        if (ids == null) {
-            return List.of();
-        }
-        return new ArrayList<>(new LinkedHashSet<>(ids.stream().filter(Objects::nonNull).toList()));
     }
 }
