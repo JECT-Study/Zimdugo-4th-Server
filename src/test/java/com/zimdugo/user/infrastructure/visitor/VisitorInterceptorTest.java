@@ -14,6 +14,8 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -168,6 +170,55 @@ class VisitorInterceptorTest {
         }
 
         verifyNoInteractions(redisTemplate, eventPublisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+        "Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)",
+        "Mozilla/5.0 (compatible; GoogleOther)",
+        "Mozilla/5.0 (X11; Linux x86_64) Chrome/151.0.0.0 Safari/537.36 Chrome-Lighthouse",
+        "Mozilla/5.0 (compatible; Yeti/1.1; +https://naver.me/spd)",
+        "Mozilla/5.0 (compatible; Daum/4.1; +http://cs.daum.net/faq/15/4118.html)",
+        "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)",
+        "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)",
+        "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36",
+        "axios/1.13.2",
+        "node"
+    })
+    void skipsKnownBotsEvenWithValidCookie(String userAgent) {
+        claimVisitsInMemory();
+        request.setCookies(new Cookie("visitorId", VISITOR_ID));
+        request.addHeader(HttpHeaders.USER_AGENT, userAgent);
+
+        assertThat(interceptor.preHandle(request, response, new Object())).isTrue();
+
+        verifyNoInteractions(redisTemplate, eventPublisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+            + " Version/18.5 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Linux; Android 10; CUBOT X30) AppleWebKit/537.36 (KHTML, like Gecko)"
+            + " Chrome/143.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 15; SM-S921N; wv) AppleWebKit/537.36 (KHTML, like Gecko)"
+            + " Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36;KAKAOTALK 25.9.0",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+            + " Mobile/15E148 NAVER(inapp; search; 2000; 12.15.0)",
+        "Mozilla/5.0 (Linux; Android 15; SM-S921N; wv) AppleWebKit/537.36 (KHTML, like Gecko)"
+            + " Version/4.0 Chrome/143.0.0.0 Mobile Safari/537.36 DaumApps/8.5.0"
+    })
+    void countsBrowsersAndInAppBrowsers(String userAgent) {
+        claimVisitsInMemory();
+        request.setCookies(new Cookie("visitorId", VISITOR_ID));
+        request.addHeader(HttpHeaders.USER_AGENT, userAgent);
+
+        interceptor.preHandle(request, response, new Object());
+
+        verify(eventPublisher).publishEvent(any(VisitorAccessEvent.class));
     }
 
     @Test
