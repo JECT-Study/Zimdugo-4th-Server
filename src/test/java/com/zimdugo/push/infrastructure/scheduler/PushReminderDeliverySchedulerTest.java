@@ -5,6 +5,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
+import com.zimdugo.push.config.PushReminderDispatchProperties;
 import com.zimdugo.push.domain.PushLocale;
 import com.zimdugo.push.domain.PushNotificationType;
 import com.zimdugo.push.domain.PushReminderJobStatus;
@@ -46,6 +47,7 @@ class PushReminderDeliverySchedulerTest {
             pushReminderJobRepository,
             pushReminderDeliveryProcessor,
             webPushSender,
+            properties(),
             Clock.fixed(now, ZoneOffset.UTC)
         );
         PushReminderDeliveryProcessor.DeliveryCandidate candidate = candidate();
@@ -78,6 +80,7 @@ class PushReminderDeliverySchedulerTest {
             pushReminderJobRepository,
             pushReminderDeliveryProcessor,
             webPushSender,
+            properties(),
             Clock.fixed(now, ZoneOffset.UTC)
         );
         given(pushReminderJobRepository.findDueJobs(
@@ -102,13 +105,26 @@ class PushReminderDeliverySchedulerTest {
             pushReminderJobRepository,
             pushReminderDeliveryProcessor,
             webPushSender,
+            properties(),
             Clock.fixed(now, ZoneOffset.UTC)
         );
+        given(pushReminderJobRepository.findDueJobs(
+            PushReminderJobStatus.PENDING, now, PageRequest.of(0, 100)
+        ))
+            .willReturn(List.of(job));
+        given(job.getId()).willReturn(1L);
         given(pushReminderDeliveryProcessor.prepare(1L)).willReturn(null);
 
-        scheduler.dispatch(1L);
+        scheduler.dispatchDueJobs();
 
         verifyNoInteractions(webPushSender);
+    }
+
+    private PushReminderDispatchProperties properties() {
+        PushReminderDispatchProperties properties = new PushReminderDispatchProperties();
+        properties.setDispatchClaimSeconds(30);
+        properties.setDeliveryTtlSeconds(60);
+        return properties;
     }
 
     private PushReminderDeliveryProcessor.DeliveryCandidate candidate() {
