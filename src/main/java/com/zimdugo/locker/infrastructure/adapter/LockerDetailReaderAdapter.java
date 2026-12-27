@@ -96,7 +96,8 @@ public class LockerDetailReaderAdapter implements LockerDetailReader {
             projection.getSmallAvailableCount(),
             projection.getMediumAvailableCount(),
             projection.getLargeAvailableCount(),
-            projection.getRealtimeFetchedAt()
+            projection.getRealtimeFetchedAt(),
+            projection.getRealtimeOldestFetchedAt()
         );
     }
 

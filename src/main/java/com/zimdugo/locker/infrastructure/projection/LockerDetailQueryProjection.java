@@ -32,4 +32,5 @@ public interface LockerDetailQueryProjection {
     Integer getMediumAvailableCount();
     Integer getLargeAvailableCount();
     LocalDateTime getRealtimeFetchedAt();
+    LocalDateTime getRealtimeOldestFetchedAt();
 }

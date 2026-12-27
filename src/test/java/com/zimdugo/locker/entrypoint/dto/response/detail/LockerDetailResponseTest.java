@@ -21,7 +21,9 @@ class LockerDetailResponseTest {
         LockerDetailResult result = LockerDetailResult.builder()
             .lockerId(10L)
             .lockerName("신촌역 보관함")
-            .realtimeAvailability(new LockerRealtimeAvailabilityResult(true, 3, 2, 1, fetchedAt))
+            .realtimeAvailability(new LockerRealtimeAvailabilityResult(
+                true, 3, 2, 1, fetchedAt, fetchedAt.minusMinutes(5), 600
+            ))
             .build();
 
         JsonNode json = objectMapper.valueToTree(LockerDetailResponse.from(result));
@@ -31,6 +33,8 @@ class LockerDetailResponseTest {
         assertThat(json.at("/realtimeAvailability/mediumAvailableCount").intValue()).isEqualTo(2);
         assertThat(json.at("/realtimeAvailability/largeAvailableCount").intValue()).isEqualTo(1);
         assertThat(json.at("/realtimeAvailability/fetchedAt").textValue()).isEqualTo("2026-08-13T10:00:00");
+        assertThat(json.at("/realtimeAvailability/oldestFetchedAt").textValue()).isEqualTo("2026-08-13T09:55:00");
+        assertThat(json.at("/realtimeAvailability/secondsUntilStale").longValue()).isEqualTo(600);
     }
 
     @Test
