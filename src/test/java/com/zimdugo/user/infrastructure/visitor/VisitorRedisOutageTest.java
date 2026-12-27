@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zimdugo.common.config.RedisClientConfig;
 import io.lettuce.core.resource.ClientResources;
+import jakarta.servlet.http.Cookie;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
@@ -60,8 +61,9 @@ class VisitorRedisOutageTest {
                     event -> recorded.countDown(), redisTemplate, executor, Clock.systemUTC(), false);
 
                 pauseRedis();
-                interceptor.preHandle(
-                    new MockHttpServletRequest("GET", "/api/lockers/pin"), new MockHttpServletResponse(), new Object());
+                MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/lockers/pin");
+                request.setCookies(new Cookie("visitorId", "7d444840-9dc0-11d1-b245-5ffdce74fad2"));
+                interceptor.preHandle(request, new MockHttpServletResponse(), new Object());
                 assertThat(recorded.getCount()).isOne();
 
                 resumeRedis();

@@ -45,7 +45,13 @@ public class VisitorInterceptor implements HandlerInterceptor {
         HttpServletResponse response,
         Object handler
     ) {
-        String visitorId = getOrCreateVisitorId(request, response);
+        String visitorId = findVisitorId(request);
+        if (visitorId == null) {
+            // 쿠키를 돌려보내지 않는 요청이 매번 새 방문자로 세이지 않도록 발급만 하고, 쿠키를 가지고 오면 센다.
+            addVisitorCookie(response, UUID.randomUUID().toString());
+            return true;
+        }
+
         Long userId = extractUserId(request);
         LocalDateTime now = LocalDateTime.now(clock);
 
@@ -78,24 +84,18 @@ public class VisitorInterceptor implements HandlerInterceptor {
         }
     }
 
-    private String getOrCreateVisitorId(HttpServletRequest request, HttpServletResponse response) {
+    private String findVisitorId(HttpServletRequest request) {
         Cookie[] cookies = request.getCookies();
-        String visitorId = null;
-
-        if (cookies != null) {
-            visitorId = Arrays.stream(cookies)
-                .filter(cookie -> VISITOR_COOKIE_NAME.equals(cookie.getName()))
-                .map(Cookie::getValue)
-                .findFirst()
-                .orElse(null);
+        if (cookies == null) {
+            return null;
         }
 
-        if (!isValidVisitorId(visitorId)) {
-            visitorId = UUID.randomUUID().toString();
-            addVisitorCookie(response, visitorId);
-        }
-
-        return visitorId;
+        return Arrays.stream(cookies)
+            .filter(cookie -> VISITOR_COOKIE_NAME.equals(cookie.getName()))
+            .map(Cookie::getValue)
+            .findFirst()
+            .filter(this::isValidVisitorId)
+            .orElse(null);
     }
 
     private boolean isValidVisitorId(String visitorId) {

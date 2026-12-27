@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.time.InstantSource;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -96,6 +98,7 @@ class VisitorInterceptorTest {
 
     @Test
     void skipsRedisForTenSecondsAfterFailureThenRetries() {
+        request.setCookies(new Cookie("visitorId", VISITOR_ID));
         AtomicReference<Instant> now = new AtomicReference<>(CLOCK.instant());
         InstantSource source = now::get;
         interceptor = new VisitorInterceptor(
@@ -119,11 +122,11 @@ class VisitorInterceptorTest {
     void recordsVisitOnExecutorWithoutTouchingRedisOnRequestThread() {
         List<Runnable> tasks = new ArrayList<>();
         interceptor = new VisitorInterceptor(eventPublisher, redisTemplate, tasks::add, CLOCK, true);
+        request.setCookies(new Cookie("visitorId", VISITOR_ID));
         request.setUserPrincipal(() -> "42");
         when(valueOperations.setIfAbsent(anyString(), eq("visited"), eq(Duration.ofDays(1)))).thenReturn(true);
 
         assertThat(interceptor.preHandle(request, response, new Object())).isTrue();
-        assertThat(response.getHeader(HttpHeaders.SET_COOKIE)).contains("visitorId=");
         verifyNoInteractions(redisTemplate, eventPublisher);
 
         request.setUserPrincipal(null);
@@ -134,13 +137,46 @@ class VisitorInterceptorTest {
     }
 
     @Test
-    void replacesInvalidCookieWithHardenedCookie() {
+    void countsVisitorOncePerDayOnlyAfterIssuedCookieComesBack() {
+        claimVisitsInMemory();
+
+        interceptor.preHandle(request, response, new Object());
+        Cookie issued = response.getCookie("visitorId");
+        assertThat(issued).isNotNull();
+        verifyNoInteractions(eventPublisher);
+
+        request.setCookies(issued);
+        MockHttpServletResponse nextResponse = new MockHttpServletResponse();
+        interceptor.preHandle(request, nextResponse, new Object());
+        ArgumentCaptor<VisitorAccessEvent> event = ArgumentCaptor.forClass(VisitorAccessEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().visitorIdentifier()).isEqualTo(issued.getValue());
+        assertThat(nextResponse.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+
+        interceptor.preHandle(request, new MockHttpServletResponse(), new Object());
+        verify(eventPublisher, times(1)).publishEvent(any(VisitorAccessEvent.class));
+    }
+
+    @Test
+    void neverCountsRequestsWithoutCookie() {
+        claimVisitsInMemory();
+
+        for (int i = 0; i < 5; i++) {
+            MockHttpServletResponse eachResponse = new MockHttpServletResponse();
+            interceptor.preHandle(new MockHttpServletRequest(), eachResponse, new Object());
+            assertThat(eachResponse.getCookie("visitorId")).isNotNull();
+        }
+
+        verifyNoInteractions(redisTemplate, eventPublisher);
+    }
+
+    @Test
+    void replacesInvalidCookieWithHardenedCookieWithoutCounting() {
         request.setCookies(new Cookie("visitorId", "not-a-uuid"));
-        when(valueOperations.setIfAbsent(anyString(), eq("visited"), eq(Duration.ofDays(1))))
-            .thenReturn(false);
 
         interceptor.preHandle(request, response, new Object());
 
+        verifyNoInteractions(redisTemplate, eventPublisher);
         assertThat(response.getHeader(HttpHeaders.SET_COOKIE))
             .contains("visitorId=")
             .contains("Path=/")
@@ -149,5 +185,11 @@ class VisitorInterceptorTest {
             .contains("HttpOnly")
             .contains("SameSite=Lax")
             .doesNotContain("not-a-uuid");
+    }
+
+    private void claimVisitsInMemory() {
+        Set<String> claimed = new HashSet<>();
+        when(valueOperations.setIfAbsent(anyString(), eq("visited"), eq(Duration.ofDays(1))))
+            .thenAnswer(invocation -> claimed.add(invocation.getArgument(0)));
     }
 }
