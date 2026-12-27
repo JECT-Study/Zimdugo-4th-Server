@@ -116,6 +116,8 @@ search:
   result-limit: ${SEARCH_RESULT_LIMIT:50}
   keyword-aggregation:
     fixed-delay-millis: ${SEARCH_KEYWORD_AGGREGATION_FIXED_DELAY_MILLIS:10000}
+  reindex-outbox:
+    fixed-delay-millis: ${SEARCH_REINDEX_OUTBOX_FIXED_DELAY_MILLIS:5000}
 
 push:
   reminder:
