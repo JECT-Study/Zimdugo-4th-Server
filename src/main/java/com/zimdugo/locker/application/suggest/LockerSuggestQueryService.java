@@ -6,10 +6,8 @@ import com.zimdugo.locker.application.search.LockerSearchTargetQueryService;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
-@Transactional(readOnly = true)
 public class LockerSuggestQueryService {
 
     private final LockerSearchTargetQueryService lockerSearchTargetQueryService;
