@@ -2,7 +2,7 @@ package com.zimdugo.locker.infrastructure.realtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import ch.qos.logback.classic.Level;
@@ -17,6 +17,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -167,7 +168,7 @@ class SeoulMetroLockerAvailabilityClientTest {
     void doesNotRetainApiKeyInTransportFailure() {
         server.expect(request -> assertThat(request.getURI().getPath())
                 .isEqualTo("/secret-test-key/json/getFcLckr/1/1000/"))
-            .andRespond(withServerError());
+            .andRespond(withStatus(HttpStatus.NOT_FOUND));
         SeoulMetroLockerAvailabilityClient client = client("secret-test-key");
         Logger logger = (Logger) LoggerFactory.getLogger(SeoulMetroLockerAvailabilityClient.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -184,7 +185,7 @@ class SeoulMetroLockerAvailabilityClientTest {
             assertThat(appender.list).singleElement().satisfies(event -> {
                 assertThat(event.getLevel()).isEqualTo(Level.WARN);
                 assertThat(event.getFormattedMessage())
-                    .contains("reason=InternalServerError")
+                    .contains("reason=HTTP 404", "attempts=1")
                     .doesNotContain("secret-test-key");
                 assertThat(event.getThrowableProxy()).isNull();
             });
