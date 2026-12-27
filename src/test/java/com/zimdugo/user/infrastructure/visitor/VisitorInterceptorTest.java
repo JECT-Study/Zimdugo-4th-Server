@@ -5,9 +5,14 @@ import jakarta.servlet.http.Cookie;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -49,7 +55,7 @@ class VisitorInterceptorTest {
         request = new MockHttpServletRequest();
         response = new MockHttpServletResponse();
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        interceptor = new VisitorInterceptor(eventPublisher, redisTemplate, CLOCK, true);
+        interceptor = new VisitorInterceptor(eventPublisher, redisTemplate, Runnable::run, CLOCK, true);
     }
 
     @Test
@@ -86,6 +92,45 @@ class VisitorInterceptorTest {
         assertThat(interceptor.preHandle(request, response, new Object())).isTrue();
 
         verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void skipsRedisForTenSecondsAfterFailureThenRetries() {
+        AtomicReference<Instant> now = new AtomicReference<>(CLOCK.instant());
+        InstantSource source = now::get;
+        interceptor = new VisitorInterceptor(
+            eventPublisher, redisTemplate, Runnable::run, source.withZone(CLOCK.getZone()), true);
+        when(valueOperations.setIfAbsent(anyString(), eq("visited"), eq(Duration.ofDays(1))))
+            .thenThrow(new RedisConnectionFailureException("unavailable"))
+            .thenReturn(true);
+
+        interceptor.preHandle(request, response, new Object());
+        now.updateAndGet(instant -> instant.plusMillis(9_999));
+        interceptor.preHandle(request, response, new Object());
+        verify(valueOperations, times(1)).setIfAbsent(anyString(), anyString(), any(Duration.class));
+
+        now.updateAndGet(instant -> instant.plusMillis(1));
+        interceptor.preHandle(request, response, new Object());
+        verify(valueOperations, times(2)).setIfAbsent(anyString(), anyString(), any(Duration.class));
+        verify(eventPublisher).publishEvent(any(VisitorAccessEvent.class));
+    }
+
+    @Test
+    void recordsVisitOnExecutorWithoutTouchingRedisOnRequestThread() {
+        List<Runnable> tasks = new ArrayList<>();
+        interceptor = new VisitorInterceptor(eventPublisher, redisTemplate, tasks::add, CLOCK, true);
+        request.setUserPrincipal(() -> "42");
+        when(valueOperations.setIfAbsent(anyString(), eq("visited"), eq(Duration.ofDays(1)))).thenReturn(true);
+
+        assertThat(interceptor.preHandle(request, response, new Object())).isTrue();
+        assertThat(response.getHeader(HttpHeaders.SET_COOKIE)).contains("visitorId=");
+        verifyNoInteractions(redisTemplate, eventPublisher);
+
+        request.setUserPrincipal(null);
+        tasks.getFirst().run();
+        ArgumentCaptor<VisitorAccessEvent> event = ArgumentCaptor.forClass(VisitorAccessEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().userId()).isEqualTo(42L);
     }
 
     @Test
