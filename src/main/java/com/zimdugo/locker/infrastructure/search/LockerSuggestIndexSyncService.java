@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,12 +60,18 @@ public class LockerSuggestIndexSyncService {
     private final PlaceTranslationRepository placeTranslationRepository;
     private final LockerSuggestIndexAvailability indexAvailability;
 
+    /** DB를 읽고 색인에 쓰는 구간을 한 번에 하나만 실행해, 먼저 읽은 옛 값이 나중 값을 덮지 않게 한다. */
+    private final ReentrantLock writeLock = new ReentrantLock();
+    private final Set<Long> placesChangedDuringRebuild = ConcurrentHashMap.newKeySet();
+    private volatile boolean rebuilding;
+
     @EventListener(ApplicationReadyEvent.class)
     @Async("lockerSuggestIndexSyncExecutor")
     @Transactional(readOnly = true)
     public void syncAtStartup() {
         String targetIndex = newVersionedIndexName();
         log.info("보관함 검색 인덱스 동기화 시작...");
+        rebuilding = true;
         try {
             if (hasServingIndex()) {
                 indexAvailability.markAvailable();
@@ -80,6 +88,9 @@ public class LockerSuggestIndexSyncService {
             log.error("검색 인덱스 동기화 실패: 알 수 없는 오류 [종류: {}, 사유: {}]",
                 e.getClass().getSimpleName(), e.getMessage());
             throw new BusinessException(ErrorCode.INDEX_SYNC_FAILED, e);
+        } finally {
+            rebuilding = false;
+            placesChangedDuringRebuild.clear();
         }
     }
 
@@ -89,9 +100,17 @@ public class LockerSuggestIndexSyncService {
         if (targets.isEmpty()) {
             return;
         }
+        if (rebuilding) {
+            placesChangedDuringRebuild.addAll(targets);
+        }
 
         ensureAlias();
-        replacePlaceDocuments(targets, IndexCoordinates.of(INDEX_ALIAS));
+        writeLock.lock();
+        try {
+            replacePlaceDocuments(targets, IndexCoordinates.of(INDEX_ALIAS));
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     private void ensureAlias() {
@@ -137,6 +156,19 @@ public class LockerSuggestIndexSyncService {
         }
         targetIndexOperations.refresh();
 
+        // 새 색인을 만드는 동안의 변경은 기존 색인에만 들어갔으므로, 전환 전에 새 색인에도 넣는다.
+        writeLock.lock();
+        try {
+            if (!placesChangedDuringRebuild.isEmpty()) {
+                replacePlaceDocuments(List.copyOf(placesChangedDuringRebuild), IndexCoordinates.of(targetIndex));
+            }
+            switchToNewIndex(targetIndex, targetIndexOperations);
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    private void switchToNewIndex(String targetIndex, IndexOperations targetIndexOperations) {
         IndexOperations aliasIndexOperations = elasticsearchOperations.indexOps(IndexCoordinates.of(INDEX_ALIAS));
         Set<String> previousIndices = aliasIndexOperations.exists() ? aliasIndices(aliasIndexOperations) : Set.of();
 
