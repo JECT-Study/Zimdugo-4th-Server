@@ -29,6 +29,7 @@ import com.zimdugo.locker.infrastructure.persistence.LockerRepository;
 import com.zimdugo.locker.infrastructure.persistence.LockerTranslationEntity;
 import com.zimdugo.locker.infrastructure.persistence.LockerTranslationRepository;
 import com.zimdugo.locker.infrastructure.persistence.LockerVoteRepository;
+import com.zimdugo.locker.infrastructure.persistence.PlaceEntity;
 import com.zimdugo.locker.infrastructure.persistence.PlaceRepository;
 import com.zimdugo.locker.infrastructure.projection.AdminLockerPlaceGroupProjection;
 import com.zimdugo.locker.infrastructure.projection.AdminLockerSummaryProjection;
@@ -138,7 +139,9 @@ class AdminLockerServiceTest {
 
     @Test
     void permanentlyDeletesLockerAndDependentDataBeforePublishingIndexChange() {
-        LockerEntity locker = new LockerEntity("서울역 보관함", "서울", 37.5, 127.0);
+        PlaceEntity place = mock(PlaceEntity.class);
+        when(place.getId()).thenReturn(10L);
+        LockerEntity locker = new LockerEntity("서울역 보관함", "서울", 37.5, 127.0, place);
         when(lockerRepository.findById(1L)).thenReturn(Optional.of(locker));
 
         service.deleteLocker(1L);
@@ -157,7 +160,7 @@ class AdminLockerServiceTest {
         deletionOrder.verify(lockerVoteRepository).deleteByLockerId(1L);
         deletionOrder.verify(lockerDetailRepository).deleteByLockerId(1L);
         deletionOrder.verify(lockerRepository).delete(locker);
-        verify(eventPublisher).publishEvent(LockerContentI18nChangedEvent.locker(1L));
+        verify(eventPublisher).publishEvent(new LockerContentI18nChangedEvent(Set.of(10L)));
     }
 
     @Test

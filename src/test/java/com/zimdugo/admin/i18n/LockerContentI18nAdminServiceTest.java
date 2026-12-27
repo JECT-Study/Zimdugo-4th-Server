@@ -71,7 +71,7 @@ class LockerContentI18nAdminServiceTest {
         service.replacePlace(1L, request(SupportedLanguage.translationTargets()));
 
         verify(placeTranslationRepository).saveAll(anyList());
-        verify(eventPublisher).publishEvent(LockerContentI18nChangedEvent.place(1L));
+        verify(eventPublisher).publishEvent(LockerContentI18nChangedEvent.of(place));
     }
 
     @Test

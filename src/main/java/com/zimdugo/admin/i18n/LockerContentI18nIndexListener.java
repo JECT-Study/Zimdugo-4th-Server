@@ -14,10 +14,6 @@ public class LockerContentI18nIndexListener {
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void reindex(LockerContentI18nChangedEvent event) {
-        if (event.placeId() != null) {
-            indexSyncService.reindexPlace(event.placeId());
-        } else if (event.lockerId() != null) {
-            indexSyncService.reindexLocker(event.lockerId());
-        }
+        indexSyncService.reindexPlaces(event.placeIds());
     }
 }

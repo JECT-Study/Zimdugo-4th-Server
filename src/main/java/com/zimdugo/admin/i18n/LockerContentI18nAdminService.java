@@ -64,7 +64,7 @@ public class LockerContentI18nAdminService {
         placeAliasRepository.saveAll(aliases(request.aliases()).stream()
             .map(item -> new PlaceAliasEntity(place, item.language(), item.alias()))
             .toList());
-        eventPublisher.publishEvent(LockerContentI18nChangedEvent.place(placeId));
+        eventPublisher.publishEvent(LockerContentI18nChangedEvent.of(place));
         log.info(
             "장소 다국어 콘텐츠 교체 완료. placeId={}, translationCount={}, aliasCount={}",
             placeId,
@@ -92,7 +92,7 @@ public class LockerContentI18nAdminService {
         lockerAliasRepository.saveAll(lockerAliases(request.aliases()).stream()
             .map(item -> new LockerAliasEntity(locker, item.language(), item.alias()))
             .toList());
-        eventPublisher.publishEvent(LockerContentI18nChangedEvent.locker(lockerId));
+        eventPublisher.publishEvent(LockerContentI18nChangedEvent.of(locker.getPlace()));
         log.info(
             "보관함 다국어 콘텐츠 교체 완료. lockerId={}, translationCount={}, aliasCount={}",
             lockerId,
