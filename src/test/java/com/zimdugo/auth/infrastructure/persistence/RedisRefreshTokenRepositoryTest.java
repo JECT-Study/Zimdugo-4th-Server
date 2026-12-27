@@ -2,7 +2,11 @@ package com.zimdugo.auth.infrastructure.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zimdugo.auth.domain.IssuedRefreshToken;
+import com.zimdugo.auth.domain.RefreshTokenRotation;
+import com.zimdugo.auth.domain.RefreshTokenRotation.Status;
 import java.time.Duration;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -61,30 +65,36 @@ class RedisRefreshTokenRepositoryTest {
     }
 
     @Test
-    @DisplayName("matches returns true for correct token")
-    void matches_returnsTrueForCorrectToken() {
-        String rawToken = "raw-refresh-token-value";
-        repository.save(1L, "sid-1", rawToken, Duration.ofDays(30));
+    @DisplayName("rotate keeps only a short-lived record without the raw token")
+    void rotate_keepsShortLivedRecordWithoutRawToken() {
+        repository.save(1L, "sid-1", "first", Duration.ofDays(30));
 
-        assertThat(repository.matches(1L, "sid-1", rawToken)).isTrue();
+        assertThat(rotate("sid-1", "first", "second").status()).isEqualTo(Status.ROTATED);
+
+        assertThat(redisTemplate.getExpire("auth:rt-grace:1:sid-1")).isBetween(1L, 30L);
+        assertThat(redisTemplate.opsForHash().entries("auth:rt-grace:1:sid-1"))
+            .containsOnlyKeys("previous", "current", "jti", "issuedAt")
+            .doesNotContainValue("first")
+            .doesNotContainValue("second");
     }
 
     @Test
-    @DisplayName("matches returns false for wrong token")
-    void matches_returnsFalseForWrongToken() {
-        repository.save(1L, "sid-1", "correct-token", Duration.ofDays(30));
+    @DisplayName("rotate never creates a missing session")
+    void rotate_doesNotCreateMissingSession() {
+        assertThat(rotate("sid-1", "first", "second").status()).isEqualTo(Status.NOT_FOUND);
 
-        assertThat(repository.matches(1L, "sid-1", "wrong-token")).isFalse();
+        assertThat(redisTemplate.keys("*")).isEmpty();
     }
 
     @Test
     @DisplayName("delete removes one session token")
     void delete_removesToken() {
         repository.save(1L, "sid-1", "token", Duration.ofDays(30));
+        rotate("sid-1", "token", "next");
 
         repository.delete(1L, "sid-1");
 
-        assertThat(repository.matches(1L, "sid-1", "token")).isFalse();
+        assertThat(redisTemplate.keys("*")).isEmpty();
     }
 
     @Test
@@ -93,12 +103,21 @@ class RedisRefreshTokenRepositoryTest {
         repository.save(1L, "sid-1", "token-1", Duration.ofDays(30));
         repository.save(1L, "sid-2", "token-2", Duration.ofDays(30));
         repository.save(2L, "sid-3", "token-3", Duration.ofDays(30));
+        rotate("sid-1", "token-1", "next");
 
         repository.deleteAllByUserId(1L);
 
-        assertThat(repository.matches(1L, "sid-1", "token-1")).isFalse();
-        assertThat(repository.matches(1L, "sid-2", "token-2")).isFalse();
-        assertThat(repository.matches(2L, "sid-3", "token-3")).isTrue();
+        assertThat(redisTemplate.keys("*")).containsExactly("auth:rt:2:sid-3");
+    }
+
+    private RefreshTokenRotation rotate(String sid, String presentedToken, String nextToken) {
+        return repository.rotate(
+            1L,
+            sid,
+            presentedToken,
+            new IssuedRefreshToken(nextToken, "jti", Instant.now(), Duration.ofDays(30)),
+            Duration.ofSeconds(30)
+        );
     }
 
     @TestConfiguration

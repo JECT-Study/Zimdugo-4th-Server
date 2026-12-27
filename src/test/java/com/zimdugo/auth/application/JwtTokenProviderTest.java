@@ -2,6 +2,8 @@ package com.zimdugo.auth.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zimdugo.auth.domain.IssuedRefreshToken;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,7 +17,8 @@ class JwtTokenProviderTest {
         JwtProperties properties = new JwtProperties(
             "test-secret-key-must-be-32-bytes!!",
             900L,
-            2592000L
+            2592000L,
+            30L
         );
         jwtTokenProvider = new JwtTokenProvider(properties);
         jwtTokenProvider.init();
@@ -85,7 +88,8 @@ class JwtTokenProviderTest {
         JwtProperties expiredProps = new JwtProperties(
             "test-secret-key-must-be-32-bytes!!",
             0L,
-            0L
+            0L,
+            30L
         );
         JwtTokenProvider expiredProvider = new JwtTokenProvider(expiredProps);
         expiredProvider.init();
@@ -113,5 +117,15 @@ class JwtTokenProviderTest {
 
         assertThat(jwtTokenProvider.isValidAccessToken(tokens.refreshToken())).isFalse();
         assertThat(jwtTokenProvider.isValidRefreshToken(tokens.accessToken())).isFalse();
+    }
+
+    @Test
+    @DisplayName("Signing with the same jti and issue time reproduces the same refresh token")
+    void signRefreshToken_isDeterministic() {
+        IssuedRefreshToken issued = jwtTokenProvider.generateRefreshToken(1L, "sid");
+        Instant restoredIssuedAt = Instant.ofEpochSecond(issued.issuedAt().getEpochSecond());
+
+        assertThat(jwtTokenProvider.signRefreshToken(1L, "sid", issued.jti(), restoredIssuedAt))
+            .isEqualTo(issued.value());
     }
 }

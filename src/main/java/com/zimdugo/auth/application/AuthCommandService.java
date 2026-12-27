@@ -1,24 +1,26 @@
 package com.zimdugo.auth.application;
 
-import com.zimdugo.auth.domain.AuthTokens;
+import com.zimdugo.auth.domain.IssuedRefreshToken;
 import com.zimdugo.auth.domain.RefreshTokenRepository;
+import com.zimdugo.auth.domain.RefreshTokenRotation;
 import com.zimdugo.core.exception.BusinessException;
 import com.zimdugo.core.exception.ErrorCode;
 import com.zimdugo.user.application.UserQueryService;
 import com.zimdugo.user.domain.User;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class AuthCommandService {
 
-    private static final long REFRESH_TOKEN_COOKIE_MAX_AGE = 60L * 60L * 24L * 30L;
-
     private final JwtTokenProvider jwtTokenProvider;
+    private final JwtProperties jwtProperties;
     private final UserQueryService userQueryService;
     private final RefreshTokenRepository refreshTokenRepository;
 
@@ -28,18 +30,20 @@ public class AuthCommandService {
         Long userId = jwtTokenProvider.getUserId(refreshToken);
         String sid = jwtTokenProvider.getSid(refreshToken);
 
-        if (!refreshTokenRepository.matches(userId, sid, refreshToken)) {
-            throw new BusinessException(ErrorCode.REFRESH_TOKEN_MISMATCH);
-        }
-
+        // 조회가 실패했을 때 토큰만 교체되지 않도록 사용자를 먼저 찾는다.
         User user = userQueryService.findById(userId);
-        AuthTokens newTokens = reissueTokens(user, sid);
+        String currentRefreshToken = rotateRefreshToken(userId, sid, refreshToken);
 
         return new AuthRefreshResult(
             user.getId(),
             user.getEmail(),
-            newTokens.accessToken(),
-            newTokens.refreshToken()
+            jwtTokenProvider.generateAccessToken(
+                user.getId(),
+                user.getEmail(),
+                user.getRoleOrDefault().name(),
+                sid
+            ),
+            currentRefreshToken
         );
     }
 
@@ -61,22 +65,25 @@ public class AuthCommandService {
         }
     }
 
-    private AuthTokens reissueTokens(User user, String sid) {
-        AuthTokens newTokens = jwtTokenProvider.generateTokens(
-            user.getId(),
-            user.getEmail(),
-            user.getRoleOrDefault().name(),
-            sid
+    private String rotateRefreshToken(Long userId, String sid, String refreshToken) {
+        IssuedRefreshToken nextToken = jwtTokenProvider.generateRefreshToken(userId, sid);
+        RefreshTokenRotation rotation = refreshTokenRepository.rotate(
+            userId,
+            sid,
+            refreshToken,
+            nextToken,
+            Duration.ofSeconds(jwtProperties.refreshTokenGraceSeconds())
         );
 
-        refreshTokenRepository.save(
-            user.getId(),
-            newTokens.sid(),
-            newTokens.refreshToken(),
-            Duration.ofSeconds(REFRESH_TOKEN_COOKIE_MAX_AGE)
-        );
-
-        return newTokens;
+        return switch (rotation.status()) {
+            case ROTATED -> nextToken.value();
+            case WITHIN_GRACE -> jwtTokenProvider.signRefreshToken(userId, sid, rotation.jti(), rotation.issuedAt());
+            case REUSED -> {
+                log.warn("이미 사용한 RefreshToken이 다시 사용되어 세션을 폐기했습니다. userId={}, sid={}", userId, sid);
+                throw new BusinessException(ErrorCode.REFRESH_TOKEN_REVOKED);
+            }
+            case NOT_FOUND -> throw new BusinessException(ErrorCode.REFRESH_TOKEN_MISMATCH);
+        };
     }
 
     private LogoutTarget extractLogoutTarget(String refreshToken, String accessToken) {
