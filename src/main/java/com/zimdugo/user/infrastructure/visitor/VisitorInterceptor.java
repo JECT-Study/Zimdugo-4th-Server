@@ -14,6 +14,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -31,6 +32,13 @@ public class VisitorInterceptor implements HandlerInterceptor {
     private static final Duration VISIT_CACHE_TTL = Duration.ofDays(1);
     /** Redis 장애 중 밀린 기록이 쌓이지 않도록, 실패하면 이 시간 동안 Redis를 호출하지 않는다. */
     private static final Duration FAILURE_BACKOFF = Duration.ofSeconds(10);
+    /** 검색 로봇, 링크 미리보기, 화면 서버처럼 사람이 아닌 요청. 휴대폰 이름인 CUBOT은 봇이 아니다. */
+    private static final Pattern BOT_USER_AGENT = Pattern.compile(
+        "(?<!cu)bot\\b|crawler|spider|slurp|yeti/|daum/|-user/|facebookexternalhit|headlesschrome"
+            + "|google-inspectiontool|googleother|chrome-lighthouse"
+            + "|^(?:axios|node|curl|python)",
+        Pattern.CASE_INSENSITIVE
+    );
 
     private final ApplicationEventPublisher eventPublisher;
     private final StringRedisTemplate stringRedisTemplate;
@@ -49,6 +57,9 @@ public class VisitorInterceptor implements HandlerInterceptor {
         if (visitorId == null) {
             // 쿠키를 돌려보내지 않는 요청이 매번 새 방문자로 세이지 않도록 발급만 하고, 쿠키를 가지고 오면 센다.
             addVisitorCookie(response, UUID.randomUUID().toString());
+            return true;
+        }
+        if (isBot(request)) {
             return true;
         }
 
@@ -96,6 +107,11 @@ public class VisitorInterceptor implements HandlerInterceptor {
             .findFirst()
             .filter(this::isValidVisitorId)
             .orElse(null);
+    }
+
+    private boolean isBot(HttpServletRequest request) {
+        String userAgent = request.getHeader(HttpHeaders.USER_AGENT);
+        return userAgent != null && BOT_USER_AGENT.matcher(userAgent).find();
     }
 
     private boolean isValidVisitorId(String visitorId) {
