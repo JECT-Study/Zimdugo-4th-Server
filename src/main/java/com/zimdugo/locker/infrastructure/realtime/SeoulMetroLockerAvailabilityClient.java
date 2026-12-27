@@ -38,6 +38,8 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
     private static final int PAGE_SIZE = 1000;
     private static final int MAX_TOTAL_COUNT = 10_000;
     private static final int BODY_BUFFER_SIZE = 8192;
+    private static final int EXTERNAL_LOCKER_ID_MAX_LENGTH = 100;
+    private static final int MAX_LOGGED_INVALID_ITEMS = 5;
     private static final String SUCCESS_RESULT_CODE = "00";
     private static final Pattern PORTAL_RESULT_CODE = Pattern.compile("\\d{2}");
     private static final Pattern SEOUL_RESULT_CODE = Pattern.compile("(?:INFO|ERROR)-\\d{3}");
@@ -94,6 +96,7 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
     public List<LockerRealtimeAvailabilitySnapshot> fetchAll() {
         long deadline = System.nanoTime() + retrySettings.timeLimit().toNanos();
         List<LockerRealtimeAvailabilitySnapshot> lockers = new ArrayList<>();
+        List<String> invalidItems = new ArrayList<>();
         Set<String> externalLockerIds = new HashSet<>();
         int startIndex = 1;
         Integer totalCount = null;
@@ -102,12 +105,28 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
             totalCount = validatePage(page, startIndex, totalCount);
             page.lockers().forEach(locker -> validateUniqueExternalLockerId(externalLockerIds, locker));
             lockers.addAll(page.lockers());
+            invalidItems.addAll(page.invalidItems());
             startIndex += pageSize;
         } while (startIndex <= totalCount);
-        if (lockers.size() != totalCount) {
+        if (lockers.size() + invalidItems.size() != totalCount) {
             throw externalApiError();
         }
+        checkInvalidItems(invalidItems, totalCount);
         return lockers;
+    }
+
+    /** 절반을 넘게 잘못됐으면 응답 형식이 바뀐 것으로 보고, 나머지 값도 믿지 않고 회차를 거부한다. */
+    private void checkInvalidItems(List<String> invalidItems, int totalCount) {
+        if (invalidItems.isEmpty()) {
+            return;
+        }
+        boolean rejected = invalidItems.size() > totalCount / 2;
+        log.warn("서울교통공사 보관함 중 값이 잘못된 건이 있습니다. invalidCount={}, totalCount={}, rejected={}, samples={}",
+            invalidItems.size(), totalCount, rejected,
+            invalidItems.subList(0, Math.min(invalidItems.size(), MAX_LOGGED_INVALID_ITEMS)));
+        if (rejected) {
+            throw externalApiError();
+        }
     }
 
     private AvailabilityPage fetchPageWithRetry(int startIndex, long deadline) {
@@ -169,8 +188,16 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
             throw externalApiError();
         }
         List<LockerRealtimeAvailabilitySnapshot> lockers = new ArrayList<>();
-        items.forEach(item -> lockers.add(toSnapshot(item)));
-        return new AvailabilityPage(lockers, requiredTotalCount(body));
+        List<String> invalidItems = new ArrayList<>();
+        for (int index = 0; index < items.size(); index++) {
+            JsonNode item = items.get(index);
+            if (isValid(item)) {
+                lockers.add(toSnapshot(item));
+            } else {
+                invalidItems.add(describe(item, startIndex + index));
+            }
+        }
+        return new AvailabilityPage(lockers, invalidItems, requiredTotalCount(body));
     }
 
     /*
@@ -219,7 +246,7 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
         }
         int remainingCount = Math.max(0, totalCount - startIndex + 1);
         int expectedPageSize = Math.min(pageSize, remainingCount);
-        if (page.lockers().size() != expectedPageSize) {
+        if (page.itemCount() != expectedPageSize) {
             throw externalApiError();
         }
         return totalCount;
@@ -254,34 +281,43 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
         return matcher.find() ? matcher.group() : null;
     }
 
+    private boolean isValid(JsonNode item) {
+        return isExternalLockerId(item.path("lckrDtlId"))
+            && isCount(item.path("usePsbltySmttypeLckrCnt"))
+            && isCount(item.path("usePsbltyMdtypeLckrCnt"))
+            && isCount(item.path("usePsbltyLrtypeLckrCnt"));
+    }
+
     private LockerRealtimeAvailabilitySnapshot toSnapshot(JsonNode item) {
         return new LockerRealtimeAvailabilitySnapshot(
-            requiredText(item, "lckrDtlId"),
-            requiredCount(item, "usePsbltySmttypeLckrCnt"),
-            requiredCount(item, "usePsbltyMdtypeLckrCnt"),
-            requiredCount(item, "usePsbltyLrtypeLckrCnt")
+            item.path("lckrDtlId").textValue(),
+            item.path("usePsbltySmttypeLckrCnt").intValue(),
+            item.path("usePsbltyMdtypeLckrCnt").intValue(),
+            item.path("usePsbltyLrtypeLckrCnt").intValue()
         );
     }
 
-    private String requiredText(JsonNode item, String fieldName) {
-        JsonNode value = item.path(fieldName);
-        if (!value.isTextual() || value.textValue().isBlank()) {
-            throw externalApiError();
-        }
-        return value.textValue();
+    /** 식별자를 쓸 수 없으면 전체 목록에서 몇 번째 건인지로 나타낸다. */
+    private String describe(JsonNode item, int position) {
+        JsonNode externalLockerId = item.path("lckrDtlId");
+        return isExternalLockerId(externalLockerId) ? externalLockerId.textValue() : "#" + position;
     }
 
-    private int requiredCount(JsonNode item, String fieldName) {
-        JsonNode value = item.path(fieldName);
-        if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 0) {
-            throw externalApiError();
-        }
-        return value.intValue();
+    /** 제어 문자(NUL)가 든 식별자는 PostgreSQL이 거부해 회차 전체 저장이 실패하므로 받지 않는다. */
+    private boolean isExternalLockerId(JsonNode value) {
+        return value.isTextual()
+            && !value.textValue().isBlank()
+            && value.textValue().length() <= EXTERNAL_LOCKER_ID_MAX_LENGTH
+            && value.textValue().chars().noneMatch(Character::isISOControl);
+    }
+
+    private boolean isCount(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0;
     }
 
     private int requiredTotalCount(JsonNode body) {
         JsonNode value = body.path("totalCount");
-        if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 0) {
+        if (!isCount(value)) {
             throw externalApiError();
         }
         return value.intValue();
@@ -291,7 +327,14 @@ public class SeoulMetroLockerAvailabilityClient implements LockerRealtimeAvailab
         return new BusinessException(ErrorCode.EXTERNAL_API_ERROR);
     }
 
-    private record AvailabilityPage(List<LockerRealtimeAvailabilitySnapshot> lockers, int totalCount) {
+    private record AvailabilityPage(
+        List<LockerRealtimeAvailabilitySnapshot> lockers,
+        List<String> invalidItems,
+        int totalCount
+    ) {
+        private int itemCount() {
+            return lockers.size() + invalidItems.size();
+        }
     }
 
     record RetrySettings(int maxRetries, Duration initialDelay, Duration timeLimit) {
