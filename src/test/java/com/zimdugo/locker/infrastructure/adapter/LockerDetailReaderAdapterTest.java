@@ -64,6 +64,7 @@ class LockerDetailReaderAdapterTest {
         given(projection.getMediumAvailableCount()).willReturn(2);
         given(projection.getLargeAvailableCount()).willReturn(1);
         given(projection.getRealtimeFetchedAt()).willReturn(fetchedAt);
+        given(projection.getRealtimeOldestFetchedAt()).willReturn(fetchedAt.minusMinutes(5));
         given(lockerRepository.findDetailById(10L, null, "ko", 37.5, 127.0)).willReturn(Optional.of(projection));
 
         LockerDetail result = lockerDetailReaderAdapter.readById(10L, null, "ko", 37.5, 127.0).orElseThrow();
@@ -73,6 +74,7 @@ class LockerDetailReaderAdapterTest {
         assertThat(result.realtimeAvailability().mediumAvailableCount()).isEqualTo(2);
         assertThat(result.realtimeAvailability().largeAvailableCount()).isEqualTo(1);
         assertThat(result.realtimeAvailability().fetchedAt()).isEqualTo(fetchedAt);
+        assertThat(result.realtimeAvailability().oldestFetchedAt()).isEqualTo(fetchedAt.minusMinutes(5));
     }
 
     @Test

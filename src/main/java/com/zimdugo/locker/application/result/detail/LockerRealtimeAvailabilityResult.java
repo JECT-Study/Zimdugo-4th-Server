@@ -8,7 +8,9 @@ public record LockerRealtimeAvailabilityResult(
     int smallAvailableCount,
     int mediumAvailableCount,
     int largeAvailableCount,
-    LocalDateTime fetchedAt
+    LocalDateTime fetchedAt,
+    LocalDateTime oldestFetchedAt,
+    long secondsUntilStale
 ) {
     static LockerRealtimeAvailabilityResult from(LockerRealtimeAvailability availability) {
         if (availability == null) {
@@ -16,7 +18,8 @@ public record LockerRealtimeAvailabilityResult(
         }
         return new LockerRealtimeAvailabilityResult(
             availability.isAvailable(), availability.smallAvailableCount(), availability.mediumAvailableCount(),
-            availability.largeAvailableCount(), availability.fetchedAt()
+            availability.largeAvailableCount(), availability.fetchedAt(), availability.oldestFetchedAt(),
+            availability.secondsUntilStale(LocalDateTime.now())
         );
     }
 }

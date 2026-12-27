@@ -315,7 +315,7 @@ public interface LockerRepository extends JpaRepository<LockerEntity, Long> {
             ,ra.small_available_count AS smallAvailableCount
             ,ra.medium_available_count AS mediumAvailableCount
             ,ra.large_available_count AS largeAvailableCount
-            ,ra.fetched_at AS realtimeFetchedAt
+            ,ra.fetched_at AS realtimeFetchedAt, ra.oldest_fetched_at AS realtimeOldestFetchedAt
         FROM lockers l
         JOIN locker_details ld ON ld.locker_id = l.id
         LEFT JOIN places p ON p.id = l.place_id
@@ -325,7 +325,7 @@ public interface LockerRepository extends JpaRepository<LockerEntity, Long> {
             SELECT SUM(ra.small_available_count) AS small_available_count,
                    SUM(ra.medium_available_count) AS medium_available_count,
                    SUM(ra.large_available_count) AS large_available_count,
-                   MAX(ra.fetched_at) AS fetched_at
+                   MAX(ra.fetched_at) AS fetched_at, MIN(ra.fetched_at) AS oldest_fetched_at
             FROM locker_realtime_mappings rm
             JOIN locker_realtime_availabilities ra ON ra.external_locker_id = rm.external_locker_id
             WHERE rm.locker_id = l.id

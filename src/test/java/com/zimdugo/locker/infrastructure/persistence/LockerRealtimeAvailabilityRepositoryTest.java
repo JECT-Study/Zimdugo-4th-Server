@@ -4,11 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 import com.zimdugo.common.config.JpaAuditingConfig;
+import com.zimdugo.locker.domain.locker.IndoorOutdoorType;
+import com.zimdugo.locker.domain.locker.LockerType;
 import com.zimdugo.locker.domain.realtime.LockerRealtimeAvailabilitySnapshot;
 import com.zimdugo.locker.infrastructure.adapter.LockerRealtimeAvailabilityStoreAdapter;
+import com.zimdugo.locker.infrastructure.projection.LockerDetailQueryProjection;
 import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -52,6 +56,15 @@ class LockerRealtimeAvailabilityRepositoryTest {
     private LockerRealtimeAvailabilityRepository availabilityRepository;
 
     @Autowired
+    private LockerRepository lockerRepository;
+
+    @Autowired
+    private LockerDetailRepository lockerDetailRepository;
+
+    @Autowired
+    private PlaceRepository placeRepository;
+
+    @Autowired
     private EntityManager entityManager;
 
     @Test
@@ -75,6 +88,52 @@ class LockerRealtimeAvailabilityRepositoryTest {
                 tuple("TL1", 7, LATER),
                 tuple("TL2", 5, EARLIER)
             );
+    }
+
+    @Test
+    @DisplayName("여러 칸을 합친 상세 조회는 가장 최근 시각과 가장 오래된 시각을 함께 돌려준다")
+    void detailReturnsNewestAndOldestFetchedAt() {
+        Long lockerId = saveLocker();
+        mappingRepository.save(new LockerRealtimeMappingEntity("TL1", lockerId));
+        mappingRepository.save(new LockerRealtimeMappingEntity("TL2", lockerId));
+        storeAdapter.saveMapped(List.of(snapshot("TL1", 5), snapshot("TL2", 5)), EARLIER);
+        flushAndClear();
+        storeAdapter.saveMapped(List.of(snapshot("TL1", 7)), LATER);
+        flushAndClear();
+
+        LockerDetailQueryProjection detail = findDetail(lockerId);
+
+        assertThat(detail.getSmallAvailableCount()).isEqualTo(12);
+        assertThat(detail.getRealtimeFetchedAt()).isEqualTo(LATER);
+        assertThat(detail.getRealtimeOldestFetchedAt()).isEqualTo(EARLIER);
+    }
+
+    @Test
+    @DisplayName("실시간 수량이 없는 보관함은 두 시각이 모두 비어 있다")
+    void detailReturnsNoFetchedAtWithoutAvailability() {
+        Long lockerId = saveLocker();
+        flushAndClear();
+
+        LockerDetailQueryProjection detail = findDetail(lockerId);
+
+        assertThat(detail.getRealtimeFetchedAt()).isNull();
+        assertThat(detail.getRealtimeOldestFetchedAt()).isNull();
+    }
+
+    private Long saveLocker() {
+        PlaceEntity place = placeRepository.save(new PlaceEntity("서울역", 37.55, 126.97, "서울 중구"));
+        LockerEntity locker = lockerRepository.save(
+            new LockerEntity("서울역 보관함", "서울 중구", 37.55, 126.97, place)
+        );
+        lockerDetailRepository.save(new LockerDetailEntity(locker, new LockerDetailUpdateValues(
+            LockerType.SUBWAY_STATION, IndoorOutdoorType.INDOOR, null, null,
+            1000, 3000, Set.of(), null, null, null
+        )));
+        return locker.getId();
+    }
+
+    private LockerDetailQueryProjection findDetail(Long lockerId) {
+        return lockerRepository.findDetailById(lockerId, null, "ko", 37.55, 126.97).orElseThrow();
     }
 
     private LockerRealtimeAvailabilitySnapshot snapshot(String externalLockerId, int smallAvailableCount) {
