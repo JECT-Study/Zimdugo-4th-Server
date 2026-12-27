@@ -115,6 +115,7 @@ public class AdminLockerService {
     public AdminLockerDetailResult updateLocker(Long id, AdminLockerCommand command) {
         validate(command);
         LockerEntity locker = getLockerEntity(id);
+        PlaceEntity previousPlace = locker.getPlace();
         PlaceEntity place = getPlace(command.placeId());
         locker.update(new LockerUpdateValues(
             command.name(),
@@ -138,7 +139,7 @@ public class AdminLockerService {
             command.startTime(),
             command.endTime()
         ));
-        publishChanged(id);
+        publishChanged(previousPlace, place);
         return AdminLockerDetailResult.from(locker, detail);
     }
 
@@ -151,7 +152,7 @@ public class AdminLockerService {
         lockerVoteRepository.deleteByLockerId(id);
         lockerDetailRepository.deleteByLockerId(id);
         lockerRepository.delete(locker);
-        publishChanged(id);
+        publishChanged(locker.getPlace());
     }
 
     @Transactional
@@ -161,7 +162,7 @@ public class AdminLockerService {
             throw new BusinessException(ErrorCode.CANNOT_ACTIVATE_WITHOUT_REQUIRED_TRANSLATIONS);
         }
         locker.activate();
-        publishChanged(id);
+        publishChanged(locker.getPlace());
     }
 
     private LockerEntity getLockerEntity(Long id) {
@@ -209,8 +210,8 @@ public class AdminLockerService {
         return value != null && !value.isBlank();
     }
 
-    private void publishChanged(Long lockerId) {
-        eventPublisher.publishEvent(LockerContentI18nChangedEvent.locker(lockerId));
+    private void publishChanged(PlaceEntity... places) {
+        eventPublisher.publishEvent(LockerContentI18nChangedEvent.of(places));
     }
 
     private LockerReportTranslationSource translationSource(Long lockerId) {

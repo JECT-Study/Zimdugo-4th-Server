@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.zimdugo.admin.i18n.LockerContentI18nAdminService;
+import com.zimdugo.admin.i18n.LockerContentI18nChangedEvent;
 import com.zimdugo.admin.i18n.dto.AdminLockerI18nResponse;
 import com.zimdugo.admin.i18n.dto.AdminPlaceI18nResponse;
 import com.zimdugo.admin.entrypoint.dto.AdminLockerReportTranslationsForm;
@@ -292,6 +293,9 @@ class AdminLockerReportTranslationServiceTest {
         when(placeRepository.findById(10L)).thenReturn(Optional.of(place));
         when(lockerRepository.findById(20L)).thenReturn(Optional.of(locker));
         when(place.getId()).thenReturn(10L);
+        PlaceEntity lockerPlace = org.mockito.Mockito.mock(PlaceEntity.class);
+        when(lockerPlace.getId()).thenReturn(11L);
+        when(locker.getPlace()).thenReturn(lockerPlace);
         when(locker.getId()).thenReturn(20L);
         when(i18nAdminService.getPlace(10L))
             .thenReturn(new AdminPlaceI18nResponse(10L, placeTranslations(), List.of()));
@@ -310,7 +314,7 @@ class AdminLockerReportTranslationServiceTest {
         verify(locker).activate();
         verify(lockerReportRepository).findByIdForUpdate(1L);
         verify(lockerReportRepository, never()).findActiveByIdWithImage(1L);
-        verify(eventPublisher).publishEvent(new com.zimdugo.admin.report.LockerReportApprovedEvent(20L));
+        verify(eventPublisher).publishEvent(new LockerContentI18nChangedEvent(Set.of(10L, 11L)));
     }
 
     @Test

@@ -2,9 +2,9 @@ package com.zimdugo.admin.translation;
 
 import com.zimdugo.admin.entrypoint.dto.AdminLockerReportTranslationsForm;
 import com.zimdugo.admin.i18n.LockerContentI18nAdminService;
+import com.zimdugo.admin.i18n.LockerContentI18nChangedEvent;
 import com.zimdugo.admin.i18n.dto.AdminLockerI18nResponse;
 import com.zimdugo.admin.i18n.dto.AdminPlaceI18nResponse;
-import com.zimdugo.admin.report.LockerReportApprovedEvent;
 import com.zimdugo.admin.translation.dto.AdminLockerReportSummaryResult;
 import com.zimdugo.admin.translation.dto.AdminLockerReportTranslationPageResult;
 import com.zimdugo.admin.translation.dto.AdminTranslationDraftResult;
@@ -124,7 +124,7 @@ public class AdminLockerReportTranslationService {
         place.activate();
         locker.activate();
         report.completeApproval();
-        eventPublisher.publishEvent(new LockerReportApprovedEvent(report.getAppliedLockerId()));
+        eventPublisher.publishEvent(LockerContentI18nChangedEvent.of(place, locker.getPlace()));
     }
 
     private LockerReportEntity requireReport(Long reportId) {
