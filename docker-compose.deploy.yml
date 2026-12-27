@@ -39,7 +39,7 @@ services:
     image: ghcr.io/${GHCR_OWNER}/zimdugo-elasticsearch:${ELASTICSEARCH_IMAGE_TAG:-9.2.6-nori}
     container_name: zimdugo-elasticsearch
     restart: always
-    mem_limit: 1g
+    mem_limit: 2g
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"
