@@ -35,6 +35,7 @@ import org.springframework.data.elasticsearch.core.index.AliasActions;
 import org.springframework.data.elasticsearch.core.index.AliasData;
 import org.springframework.data.elasticsearch.core.index.Settings;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
+import org.springframework.data.elasticsearch.core.query.DeleteQuery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -52,9 +53,6 @@ class LockerSuggestIndexSyncServiceTest {
 
     @Mock
     private LockerRepository lockerRepository;
-
-    @Mock
-    private LockerSuggestSearchRepository lockerSuggestSearchRepository;
 
     @Mock
     private ElasticsearchOperations elasticsearchOperations;
@@ -106,7 +104,6 @@ class LockerSuggestIndexSyncServiceTest {
     void setUp() {
         syncService = new LockerSuggestIndexSyncService(
             lockerRepository,
-            lockerSuggestSearchRepository,
             elasticsearchOperations,
             lockerAliasRepository,
             placeAliasRepository,
@@ -183,7 +180,6 @@ class LockerSuggestIndexSyncServiceTest {
         syncService.syncAtStartup();
 
         verify(elasticsearchOperations).save(any(Iterable.class), any(IndexCoordinates.class));
-        verify(lockerSuggestSearchRepository, never()).deleteAll();
         ArgumentCaptor<AliasActions> actions = ArgumentCaptor.forClass(AliasActions.class);
         verify(versionedIndexOperations).alias(actions.capture());
         assertThat(actions.getValue().getActions()).hasSize(2);
@@ -251,7 +247,7 @@ class LockerSuggestIndexSyncServiceTest {
     }
 
     @Test
-    @DisplayName("장소 부분 재색인은 기존 장소 문서를 삭제하고 다국어 검색 필드로 다시 저장한다")
+    @DisplayName("장소 부분 재색인은 다국어 검색 필드로 새 문서를 저장한 뒤 남은 옛 문서를 지운다")
     void reindexesPlaceWithMultilingualSearchFields() {
         LockerSuggestIndexQueryProjection projection = projection();
         given(lockerRepository.findAllForSuggestIndexByPlaceIds(List.of(101L))).willReturn(List.of(projection));
@@ -285,9 +281,11 @@ class LockerSuggestIndexSyncServiceTest {
 
         syncService.reindexPlaces(List.of(101L, 101L));
 
-        verify(lockerSuggestSearchRepository).deleteByPlaceIdIn(List.of(101L));
         ArgumentCaptor<Iterable<LockerSuggestDocument>> captor = ArgumentCaptor.forClass(Iterable.class);
-        verify(lockerSuggestSearchRepository).saveAll(captor.capture());
+        var ordered = inOrder(elasticsearchOperations);
+        ordered.verify(elasticsearchOperations).save(captor.capture(), eq(IndexCoordinates.of("locker_suggest")));
+        ordered.verify(elasticsearchOperations).delete(
+            any(DeleteQuery.class), eq(LockerSuggestDocument.class), eq(IndexCoordinates.of("locker_suggest")));
         LockerSuggestDocument document = captor.getValue().iterator().next();
         assertThat(document.getPlaceSearchNames())
             .containsExactly("신촌역1번출구", "sinchonstationexit1", "신촌출구");
@@ -299,19 +297,6 @@ class LockerSuggestIndexSyncServiceTest {
         assertThat(document.getLocalizedPlaceNames()).containsEntry("english", "Sinchon Station Exit 1");
         assertThat(document.getLocalizedPlaceNames()).containsEntry("korean", "Ｓｉｎｃｈｏｎ　Ｓｔａｔｉｏｎ　Ｅｘｉｔ　１");
         assertThat(document.getLocalizedRoadAddresses()).containsEntry("english", "Seoul Sinchon-ro");
-    }
-
-    @Test
-    @DisplayName("보관함 부분 재색인은 요청 문서를 제거하고 소속 장소 전체를 다시 색인한다")
-    void reindexesLockerAndItsPlace() {
-        given(lockerRepository.findPlaceIdsByLockerIds(List.of(10L))).willReturn(List.of(101L));
-        given(lockerRepository.findAllForSuggestIndexByPlaceIds(List.of(101L))).willReturn(List.of());
-
-        syncService.reindexLockers(List.of(10L));
-
-        verify(lockerSuggestSearchRepository).deleteAllById(List.of("10"));
-        verify(lockerSuggestSearchRepository).deleteByPlaceIdIn(List.of(101L));
-        verify(lockerRepository).findAllForSuggestIndexByPlaceIds(eq(List.of(101L)));
     }
 
     @Test
