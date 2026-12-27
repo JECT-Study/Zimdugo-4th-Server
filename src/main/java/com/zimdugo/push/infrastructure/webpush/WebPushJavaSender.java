@@ -16,6 +16,7 @@ import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import nl.martijndwars.webpush.Notification;
+import nl.martijndwars.webpush.PushService;
 import org.apache.http.HttpResponse;
 import org.springframework.stereotype.Component;
 
@@ -42,6 +43,8 @@ public class WebPushJavaSender implements WebPushSender {
         String lockerName
     ) {
         try {
+            // 구독 키를 읽을 때 BouncyCastle이 필요하므로, 이를 등록하는 PushService 생성을 먼저 한다.
+            PushService pushService = webPushServiceFactory.create();
             Notification notification = Notification.builder()
                 .endpoint(subscription.endpoint())
                 .userPublicKey(subscription.p256dh())
@@ -49,12 +52,13 @@ public class WebPushJavaSender implements WebPushSender {
                 .payload(payload(type, lockerId, subscription.locale(), lockerName))
                 .ttl(properties.getDeliveryTtlSeconds())
                 .build();
-            return toResult(awaitResponse(webPushServiceFactory.create().sendAsync(notification)));
+            return toResult(awaitResponse(pushService.sendAsync(notification)));
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return WebPushSendResult.RETRYABLE_FAILURE;
         } catch (Exception exception) {
             // 작업 완료 여부는 scheduler가 결정하므로 여기서는 재시도 가능한 결과만 반환한다.
+            log.warn("웹 푸시 발송 실패. cause={}", exception.toString());
             return WebPushSendResult.RETRYABLE_FAILURE;
         }
     }

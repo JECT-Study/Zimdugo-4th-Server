@@ -109,6 +109,24 @@ class WebPushJavaSenderTest {
         assertThat(send()).isEqualTo(WebPushSendResult.RETRYABLE_FAILURE);
     }
 
+    @Test
+    @DisplayName("기동 직후 BouncyCastle이 등록되지 않은 상태에서도 첫 발송이 성공한다")
+    void sendsWhenProviderIsRegisteredByPushServiceCreation() throws Exception {
+        Security.removeProvider("BC");
+        given(webPushServiceFactory.create()).willAnswer(invocation -> {
+            registerProvider();
+            return pushService;
+        });
+        given(pushService.sendAsync(any(Notification.class)))
+            .willReturn(CompletableFuture.completedFuture(response(201)));
+
+        try {
+            assertThat(send()).isEqualTo(WebPushSendResult.SENT);
+        } finally {
+            registerProvider();
+        }
+    }
+
     private WebPushSendResult send() {
         PushSubscription subscription = new PushSubscription(
             "https://fcm.googleapis.com/fcm/send/example", USER_PUBLIC_KEY, USER_AUTH, PushLocale.KO
