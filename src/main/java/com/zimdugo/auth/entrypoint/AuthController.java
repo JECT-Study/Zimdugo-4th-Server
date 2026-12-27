@@ -37,14 +37,16 @@ public class AuthController {
         @RequestHeader(name = REFRESH_TOKEN_HEADER_NAME, required = false) String refreshTokenHeader,
         HttpServletResponse response
     ) {
-        AuthRefreshResult result = authCommandService.refresh(
-            resolveRefreshToken(refreshTokenCookie, refreshTokenHeader)
-        );
+        String refreshToken = resolveRefreshToken(refreshTokenCookie, refreshTokenHeader);
+        AuthRefreshResult result = authCommandService.refresh(refreshToken);
 
-        response.setHeader(
-            HttpHeaders.SET_COOKIE,
-            refreshTokenCookieFactory.create(result.refreshToken(), REFRESH_TOKEN_COOKIE_MAX_AGE).toString()
-        );
+        // 교체되지 않은 토큰을 다시 내려주면, 그 응답이 늦을 때 다른 탭이 받은 새 쿠키를 옛 값으로 덮어쓴다.
+        if (!result.refreshToken().equals(refreshToken)) {
+            response.setHeader(
+                HttpHeaders.SET_COOKIE,
+                refreshTokenCookieFactory.create(result.refreshToken(), REFRESH_TOKEN_COOKIE_MAX_AGE).toString()
+            );
+        }
 
         return ResponseEntity.ok(RestResponse.of(SuccessCode.OK, createRefreshResponse(result)));
     }
