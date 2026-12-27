@@ -11,6 +11,7 @@ import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Slf4j
@@ -24,6 +25,8 @@ public class AuthCommandService {
     private final UserQueryService userQueryService;
     private final RefreshTokenRepository refreshTokenRepository;
 
+    // Redis 응답을 기다리는 동안 DB 커넥션을 쥐지 않도록 트랜잭션 없이 실행한다. 사용자 조회는 자체 트랜잭션을 쓴다.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AuthRefreshResult refresh(String refreshToken) {
         validateRefreshToken(refreshToken);
 
