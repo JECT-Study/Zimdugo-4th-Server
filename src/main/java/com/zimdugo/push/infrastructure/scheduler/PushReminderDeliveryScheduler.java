@@ -8,7 +8,9 @@ import com.zimdugo.push.infrastructure.persistence.PushReminderJobEntity;
 import com.zimdugo.push.infrastructure.persistence.PushReminderJobRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
@@ -59,7 +61,7 @@ public class PushReminderDeliveryScheduler {
         private final Instant startedAt;
         private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         private final CompletionService<Delivery> deliveries = new ExecutorCompletionService<>(executor);
-        private int inFlightCount;
+        private final Map<Future<Delivery>, Long> inFlightJobIds = new HashMap<>();
 
         private DeliveryRound(Instant startedAt) {
             this.startedAt = startedAt;
@@ -69,7 +71,7 @@ public class PushReminderDeliveryScheduler {
             try {
                 for (PushReminderJobEntity job : jobs) {
                     // 빈자리가 난 뒤에 선점해 리스가 발송 대기 시간으로 소모되지 않게 한다.
-                    if (inFlightCount == properties.getMaximumConcurrentDeliveries()) {
+                    if (inFlightJobIds.size() == properties.getMaximumConcurrentDeliveries()) {
                         recordNextResult();
                     }
                     if (Thread.interrupted()) {
@@ -81,7 +83,7 @@ public class PushReminderDeliveryScheduler {
                     }
                     claimAndSend(job.getId());
                 }
-                while (inFlightCount > 0) {
+                while (!inFlightJobIds.isEmpty()) {
                     recordNextResult();
                 }
             } catch (InterruptedException exception) {
@@ -97,8 +99,7 @@ public class PushReminderDeliveryScheduler {
                 PushReminderDeliveryProcessor.DeliveryCandidate candidate =
                     pushReminderDeliveryProcessor.prepare(jobId);
                 if (candidate != null) {
-                    deliveries.submit(() -> new Delivery(candidate, send(candidate)));
-                    inFlightCount++;
+                    inFlightJobIds.put(deliveries.submit(() -> new Delivery(candidate, send(candidate))), jobId);
                 }
             } catch (RuntimeException exception) {
                 log.error("예약 푸시 선점 실패. jobId={}", jobId, exception);
@@ -106,12 +107,11 @@ public class PushReminderDeliveryScheduler {
         }
 
         private void recordNextResult() throws InterruptedException {
-            Future<Delivery> delivery = deliveries.take();
-            inFlightCount--;
-            record(delivery);
+            record(deliveries.take());
         }
 
         private void record(Future<Delivery> delivery) throws InterruptedException {
+            Long jobId = inFlightJobIds.remove(delivery);
             // 폐기 시간이 지난 작업은 다시 발송되지 않으므로, DB 장애 중에 기록을 계속 기다리지 않는다.
             if (hasElapsed(properties.getDeliveryTtlSeconds())) {
                 return;
@@ -119,24 +119,23 @@ public class PushReminderDeliveryScheduler {
             try {
                 pushReminderDeliveryProcessor.complete(delivery.get().candidate(), delivery.get().result());
             } catch (ExecutionException | RuntimeException exception) {
-                log.error("예약 푸시 발송 결과 기록 실패. 리스 만료 후 다시 처리합니다.", exception);
+                log.error("예약 푸시 발송 결과 기록 실패. 리스 만료 후 다시 처리합니다. jobId={}", jobId, exception);
             }
         }
 
         private void cancelInFlightDeliveries() {
             executor.shutdownNow();
             try {
-                while (inFlightCount > 0) {
+                while (!inFlightJobIds.isEmpty()) {
                     Future<Delivery> delivery =
                         deliveries.poll(CANCELLED_RESULT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
                     if (delivery == null) {
                         return;
                     }
-                    inFlightCount--;
                     record(delivery);
                 }
             } catch (InterruptedException exception) {
-                log.warn("예약 푸시 취소 결과 기록 중단. 남은 {}건은 리스 만료 후 다시 처리합니다.", inFlightCount);
+                log.warn("예약 푸시 취소 결과 기록 중단. 리스 만료 후 다시 처리합니다. jobIds={}", inFlightJobIds.values());
             }
         }
 

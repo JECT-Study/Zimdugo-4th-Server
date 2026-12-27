@@ -33,6 +33,9 @@ import java.util.stream.LongStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 @Timeout(30)
 class PushReminderDeliverySchedulerConcurrencyTest {
@@ -133,6 +136,40 @@ class PushReminderDeliverySchedulerConcurrencyTest {
         verify(processor).complete(candidate(1L), WebPushSendResult.RETRYABLE_FAILURE);
         verify(processor).complete(candidate(2L), WebPushSendResult.RETRYABLE_FAILURE);
         verify(processor, times(2)).prepare(anyLong());
+    }
+
+    @Test
+    @DisplayName("선점 중 인터럽트되어도 진행 중이던 발송의 취소 결과를 기록한다")
+    void recordsCancelledResultsWhenInterruptedWhileClaiming() {
+        givenDueJobs(3);
+        given(processor.prepare(2L)).willAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            return candidate(2L);
+        });
+        WebPushSender sender = (subscription, type, lockerId, lockerName) -> {
+            await(new CountDownLatch(1));
+            return WebPushSendResult.RETRYABLE_FAILURE;
+        };
+
+        scheduler(sender, 3).dispatchDueJobs();
+        boolean interruptPreserved = Thread.interrupted();
+
+        assertThat(interruptPreserved).isTrue();
+        verify(processor).complete(candidate(1L), WebPushSendResult.RETRYABLE_FAILURE);
+        verify(processor).complete(candidate(2L), WebPushSendResult.RETRYABLE_FAILURE);
+        verify(processor, never()).prepare(3L);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("결과 기록에 실패하면 어느 작업인지 로그에 남긴다")
+    void logsJobIdWhenRecordingFails(CapturedOutput output) {
+        givenDueJobs(1);
+        willThrow(new IllegalStateException("complete")).given(processor).complete(any(), any());
+
+        scheduler((subscription, type, lockerId, lockerName) -> WebPushSendResult.SENT, 1).dispatchDueJobs();
+
+        assertThat(output).contains("예약 푸시 발송 결과 기록 실패").contains("jobId=1");
     }
 
     @Test
