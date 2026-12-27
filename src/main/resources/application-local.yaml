@@ -43,6 +43,7 @@ spring:
       separator: ';;'
       data-locations:
         - file:scripts/db/01-postgis.sql
+        - file:scripts/db/08-search-reindex-outbox.sql
 
 management:
   endpoints:
