@@ -17,6 +17,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.Security;
 import java.util.ArrayList;
@@ -30,7 +31,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.http.impl.nio.client.CloseableHttpAsyncClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -44,6 +44,7 @@ class WebPushHttpClientTest {
         "BGgL7I82SAQM78oyGwaJdrQFhVfZqL9h4Y18BLtgJQ-9pSGXwxqAWQudqmcv41RcWgk1ssUeItv4-8khxbhYveM=";
     private static final String PRIVATE_KEY = "ANlfcVVFB4JiMYcI74_h9h04QZ1Ks96AyEa1yrMgDwn3";
     private static final String USER_AUTH = "AAAAAAAAAAAAAAAAAAAAAA";
+    private static final String SLOW_HOST = "slow.push.test";
     private static final int MAXIMUM_CONCURRENT_DELIVERIES = 4;
 
     private final Set<Integer> clientPorts = ConcurrentHashMap.newKeySet();
@@ -51,9 +52,11 @@ class WebPushHttpClientTest {
     private final List<String> cookies = new CopyOnWriteArrayList<>();
     private final CountDownLatch concurrentRequests = new CountDownLatch(MAXIMUM_CONCURRENT_DELIVERIES);
     private final CountDownLatch hangingReleased = new CountDownLatch(1);
+    private final CountDownLatch slowLookupStarted = new CountDownLatch(1);
     private final ExecutorService serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService deliveryExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private HttpServer server;
-    private CloseableHttpAsyncClient httpClient;
+    private WebPushHttpClient httpClient;
     private WebPushJavaSender sender;
 
     @BeforeEach
@@ -71,6 +74,7 @@ class WebPushHttpClientTest {
         httpClient.close();
         server.stop(0);
         serverExecutor.shutdownNow();
+        deliveryExecutor.shutdownNow();
     }
 
     @Test
@@ -147,6 +151,66 @@ class WebPushHttpClientTest {
         assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
     }
 
+    @Test
+    @DisplayName("한 푸시 서비스의 주소 조회가 멈춰도 다른 발송의 응답을 제때 받는다")
+    void receivesResponsesWhileAnotherLookupHangs() throws Exception {
+        httpClient.close();
+        sender = createSender(1_000L);
+
+        Future<WebPushSendResult> waitingResponse = deliveryExecutor.submit(() -> send("/after-slow-lookup"));
+        awaitRequests(1);
+        Future<WebPushSendResult> slowLookup = deliveryExecutor.submit(() -> sendTo("http://" + SLOW_HOST + "/ok"));
+
+        assertThat(waitingResponse.get(5, TimeUnit.SECONDS)).isEqualTo(WebPushSendResult.SENT);
+        assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
+        // 조회는 아직 멈춰 있으므로 제한 시간이 조회에도 적용되어야 여기서 끝난다.
+        assertThat(slowLookup.get(5, TimeUnit.SECONDS)).isEqualTo(WebPushSendResult.RETRYABLE_FAILURE);
+    }
+
+    @Test
+    @DisplayName("주소를 찾지 못한 발송만 실패하고 다음 발송은 성공한다")
+    void failsOnlyDeliveryWithUnknownHost() {
+        assertThat(sendTo("http://unknown.push.test/ok")).isEqualTo(WebPushSendResult.RETRYABLE_FAILURE);
+
+        assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
+    }
+
+    @Test
+    @DisplayName("대기 중 인터럽트된 요청도 연결을 돌려줘 다음 발송을 막지 않는다")
+    void releasesConnectionsOfInterruptedRequests() throws Exception {
+        List<Future<WebPushSendResult>> interrupted = new ArrayList<>();
+        for (int index = 0; index < MAXIMUM_CONCURRENT_DELIVERIES; index++) {
+            interrupted.add(deliveryExecutor.submit(() -> send("/hang")));
+        }
+        awaitRequests(MAXIMUM_CONCURRENT_DELIVERIES);
+        deliveryExecutor.shutdownNow();
+
+        for (Future<WebPushSendResult> delivery : interrupted) {
+            assertThat(delivery.get(2, TimeUnit.SECONDS)).isEqualTo(WebPushSendResult.RETRYABLE_FAILURE);
+        }
+        assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
+    }
+
+    private void awaitRequests(int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (requests.size() < count && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertThat(requests).hasSize(count);
+    }
+
+    private InetAddress[] lookup(String host) throws UnknownHostException {
+        if (host.equals("localhost")) {
+            return new InetAddress[] {InetAddress.getLoopbackAddress()};
+        }
+        if (host.equals(SLOW_HOST)) {
+            slowLookupStarted.countDown();
+            // 운영체제의 주소 조회처럼 인터럽트해도 끝나지 않는다.
+            awaitUninterruptibly(hangingReleased);
+        }
+        throw new UnknownHostException(host);
+    }
+
     private WebPushJavaSender createSender(long timeoutMillis) {
         PushVapidProperties vapidProperties = new PushVapidProperties();
         vapidProperties.setPublicKey(PUBLIC_KEY);
@@ -156,7 +220,7 @@ class WebPushHttpClientTest {
         properties.setDeliveryTtlSeconds(60);
         properties.setDeliveryTimeoutMillis(timeoutMillis);
         properties.setMaximumConcurrentDeliveries(MAXIMUM_CONCURRENT_DELIVERIES);
-        httpClient = new WebPushHttpClientConfiguration().webPushHttpClient(properties);
+        httpClient = new WebPushHttpClient(properties, this::lookup);
         return new WebPushJavaSender(
             new WebPushServiceFactory(vapidProperties), httpClient, new ObjectMapper(), properties
         );
@@ -200,6 +264,7 @@ class WebPushHttpClientTest {
                 exchange.sendResponseHeaders(await(concurrentRequests) ? 201 : 503, -1);
             }
             case "/hang" -> await(hangingReleased);
+            case "/after-slow-lookup" -> exchange.sendResponseHeaders(await(slowLookupStarted) ? 201 : 503, -1);
             case "/redirect" -> {
                 exchange.getResponseHeaders().add("Location", "/internal");
                 exchange.sendResponseHeaders(303, -1);
@@ -236,6 +301,18 @@ class WebPushHttpClientTest {
             .findFirst()
             .orElseThrow();
         input.readNBytes(Integer.parseInt(lengthHeader.substring(lengthHeader.indexOf(':') + 1).trim()));
+    }
+
+    private void awaitUninterruptibly(CountDownLatch latch) {
+        boolean released = false;
+        while (!released) {
+            try {
+                latch.await();
+                released = true;
+            } catch (InterruptedException exception) {
+                // 조회가 끝날 때까지 기다린다.
+            }
+        }
     }
 
     private boolean await(CountDownLatch latch) {
