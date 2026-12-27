@@ -12,6 +12,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.HttpPost;
@@ -27,6 +28,7 @@ import org.apache.http.protocol.HttpContext;
 /**
  * 모든 웹 푸시 발송이 함께 쓰는 HTTP 클라이언트.
  */
+@Slf4j
 public class WebPushHttpClient implements AutoCloseable {
 
     private static final long MAXIMUM_IDLE_MILLIS = 30_000L;
@@ -35,7 +37,7 @@ public class WebPushHttpClient implements AutoCloseable {
     private final DnsResolver dnsResolver;
     private final ExecutorService lookupExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, InetAddress[]> resolvedAddresses = new ConcurrentHashMap<>();
-    private final CloseableHttpAsyncClient client;
+    private CloseableHttpAsyncClient client;
 
     WebPushHttpClient(PushReminderDispatchProperties properties, DnsResolver dnsResolver) {
         this.properties = properties;
@@ -51,13 +53,14 @@ public class WebPushHttpClient implements AutoCloseable {
         String host = request.getURI().getHost();
         // 연결 풀은 잠금을 쥔 채 주소를 조회해 다른 발송의 응답 처리까지 막으므로, 요청을 넘기기 전에 조회를 끝낸다.
         resolvedAddresses.put(host, await(lookupExecutor.submit(() -> dnsResolver.resolve(host)), deadline));
-        return await(client.execute(request, null), deadline).getStatusLine().getStatusCode();
+        return await(runningClient().execute(request, null), deadline).getStatusLine().getStatusCode();
     }
 
     @Override
     public void close() throws IOException {
+        // 조회 실행기를 먼저 닫아, 이 뒤로는 클라이언트를 다시 만들지 않게 한다.
         lookupExecutor.shutdownNow();
-        client.close();
+        runningClient().close();
     }
 
     private <T> T await(Future<T> future, long deadline)
@@ -68,6 +71,15 @@ public class WebPushHttpClient implements AutoCloseable {
             future.cancel(true);
             throw exception;
         }
+    }
+
+    private synchronized CloseableHttpAsyncClient runningClient() {
+        // I/O 스레드가 메모리 부족 같은 오류로 끝난 클라이언트는 다시 시작할 수 없어, 그대로 두면 재시작 전까지 모든 발송이 실패한다.
+        if (!client.isRunning() && !lookupExecutor.isShutdown()) {
+            log.error("웹 푸시 HTTP 클라이언트가 멈춰 있어 새로 만듭니다.");
+            client = startClient();
+        }
+        return client;
     }
 
     private CloseableHttpAsyncClient startClient() {

@@ -31,11 +31,16 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.http.HttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.concurrent.FutureCallback;
+import org.apache.http.impl.nio.client.CloseableHttpAsyncClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @Timeout(30)
 class WebPushHttpClientTest {
@@ -191,6 +196,41 @@ class WebPushHttpClientTest {
         assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
     }
 
+    @Test
+    @DisplayName("I/O 스레드가 메모리 부족 같은 오류로 끝나 클라이언트가 멈추면 다음 발송에서 새로 만든다")
+    void replacesStoppedClient() throws Exception {
+        assertThat(send("/ok")).isEqualTo(WebPushSendResult.SENT);
+        CloseableHttpAsyncClient stoppedClient = currentClient();
+        stopIoThread(stoppedClient);
+
+        assertThat(sendConcurrently("/concurrent", MAXIMUM_CONCURRENT_DELIVERIES))
+            .containsOnly(WebPushSendResult.SENT);
+        assertThat(currentClient()).isNotSameAs(stoppedClient);
+    }
+
+    @Test
+    @DisplayName("종료한 뒤에는 클라이언트를 다시 만들지 않는다")
+    void doesNotReplaceClosedClient() throws Exception {
+        CloseableHttpAsyncClient closedClient = currentClient();
+        httpClient.close();
+
+        assertThat(send("/ok")).isEqualTo(WebPushSendResult.RETRYABLE_FAILURE);
+        assertThat(currentClient()).isSameAs(closedClient);
+    }
+
+    private CloseableHttpAsyncClient currentClient() {
+        return (CloseableHttpAsyncClient) ReflectionTestUtils.getField(httpClient, "client");
+    }
+
+    private void stopIoThread(CloseableHttpAsyncClient client) throws InterruptedException {
+        client.execute(new HttpGet("http://localhost:" + server.getAddress().getPort() + "/ok"), new OutOfMemoryCallback());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (client.isRunning() && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertThat(client.isRunning()).isFalse();
+    }
+
     private void awaitRequests(int count) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (requests.size() < count && System.nanoTime() < deadline) {
@@ -321,6 +361,26 @@ class WebPushHttpClientTest {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return false;
+        }
+    }
+
+    private static final class OutOfMemoryCallback implements FutureCallback<HttpResponse> {
+
+        @Override
+        public void completed(HttpResponse response) {
+            // 처리되지 않은 오류를 테스트 실행기가 받으면 테스트 프로세스가 끝나므로 이 스레드에서만 무시한다.
+            Thread.currentThread().setUncaughtExceptionHandler((thread, error) -> { });
+            throw new OutOfMemoryError("I/O 스레드 메모리 부족");
+        }
+
+        @Override
+        public void failed(Exception exception) {
+            // 응답을 받은 경우만 쓴다.
+        }
+
+        @Override
+        public void cancelled() {
+            // 응답을 받은 경우만 쓴다.
         }
     }
 }
