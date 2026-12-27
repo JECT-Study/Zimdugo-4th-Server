@@ -10,6 +10,6 @@ public class AccessTokenValidationService {
     private final JwtTokenProvider jwtTokenProvider;
 
     public boolean isValidForAuthentication(String accessToken) {
-        return jwtTokenProvider.validateToken(accessToken);
+        return jwtTokenProvider.isValidAccessToken(accessToken);
     }
 }
