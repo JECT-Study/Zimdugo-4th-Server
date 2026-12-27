@@ -23,13 +23,17 @@ import com.zimdugo.locker.infrastructure.persistence.LockerTranslationEntity;
 import com.zimdugo.locker.infrastructure.persistence.LockerTranslationRepository;
 import com.zimdugo.locker.infrastructure.persistence.PlaceEntity;
 import com.zimdugo.locker.infrastructure.persistence.PlaceRepository;
+import com.zimdugo.locker.infrastructure.persistence.SearchReindexOutboxEntity;
+import com.zimdugo.locker.infrastructure.persistence.SearchReindexOutboxRepository;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,24 +43,29 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.elasticsearch.autoconfigure.DataElasticsearchAutoConfiguration;
 import org.springframework.boot.data.elasticsearch.autoconfigure.DataElasticsearchRepositoriesAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.elasticsearch.autoconfigure.ElasticsearchClientAutoConfiguration;
 import org.springframework.boot.elasticsearch.autoconfigure.ElasticsearchRestClientAutoConfiguration;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.SearchHit;
 import org.springframework.data.elasticsearch.core.query.Criteria;
 import org.springframework.data.elasticsearch.core.query.CriteriaQuery;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -79,6 +88,7 @@ import org.testcontainers.utility.DockerImageName;
     JpaAuditingConfig.class,
     LockerSuggestIndexAvailability.class,
     LockerSuggestIndexSyncService.class,
+    SearchReindexOutboxProcessor.class,
     LockerContentI18nIndexListener.class,
     LockerContentI18nAdminService.class,
     AdminLockerService.class
@@ -87,6 +97,15 @@ class LockerSuggestIndexConsistencyTest {
 
     private static final Duration BLOCKED_WAIT = Duration.ofSeconds(1);
     private static final ElasticsearchProxy PROXY = startProxy();
+
+    @TestConfiguration
+    static class ExecutorConfig {
+        /** 운영처럼 다른 스레드에서 색인하되, 커밋한 쪽이 끝날 때까지 기다려 결과를 바로 확인할 수 있게 한다. */
+        @Bean
+        Executor searchReindexExecutor() {
+            return task -> CompletableFuture.runAsync(task).join();
+        }
+    }
 
     @Container
     private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>(
@@ -117,6 +136,16 @@ class LockerSuggestIndexConsistencyTest {
     private AdminLockerService adminLockerService;
     @Autowired
     private LockerSuggestIndexSyncService syncService;
+    @Autowired
+    private SearchReindexOutboxProcessor outboxProcessor;
+    @Autowired
+    private SearchReindexOutboxRepository outboxRepository;
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private AutowireCapableBeanFactory beanFactory;
     @Autowired
     private ElasticsearchOperations elasticsearchOperations;
     @Autowired
@@ -151,6 +180,8 @@ class LockerSuggestIndexConsistencyTest {
         postgis.setSeparator(";;");
         postgis.execute(dataSource);
 
+        PROXY.setDown(false);
+        outboxRepository.deleteAll();
         place = savePlace();
         lockerIds = List.of(saveLocker(place), saveLocker(place), saveLocker(place));
         syncService.syncAtStartup();
@@ -258,12 +289,103 @@ class LockerSuggestIndexConsistencyTest {
         assertThat(englishPlaceNames(place)).containsOnly("Later ENGLISH");
     }
 
+    @Test
+    void 재색인_요청은_업무_변경과_함께_저장되고_함께_취소된다() {
+        transactionTemplate.executeWithoutResult(status -> {
+            i18nAdminService.replacePlace(place.getId(), placeNames("Rolled Back"));
+            status.setRollbackOnly();
+        });
+        assertThat(outboxRepository.findAll()).isEmpty();
+
+        PROXY.setDown(true);
+        i18nAdminService.replacePlace(place.getId(), placeNames("Committed"));
+        assertThat(outboxRepository.findAll())
+            .extracting(SearchReindexOutboxEntity::getPlaceId)
+            .containsExactly(place.getId());
+    }
+
+    @Test
+    void 색인에_실패한_요청은_남아_있다가_다시_시도해_반영된다() {
+        PROXY.setDown(true);
+        i18nAdminService.replacePlace(place.getId(), placeNames("Retried"));
+
+        SearchReindexOutboxEntity failed = outboxRepository.findAll().getFirst();
+        assertThat(failed.getAttempts()).isEqualTo(1);
+        assertThat(failed.getNextAttemptAt()).isAfter(Instant.now());
+
+        PROXY.setDown(false);
+        outboxProcessor.trigger();
+        assertThat(englishPlaceNames(place)).doesNotContain("Retried ENGLISH");
+
+        makeDue();
+        outboxProcessor.trigger();
+        assertThat(englishPlaceNames(place)).containsOnly("Retried ENGLISH");
+        assertThat(outboxRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void 재시도_간격은_늘어나다가_1분에서_멈춘다() {
+        PROXY.setDown(true);
+        i18nAdminService.replacePlace(place.getId(), placeNames("Failing"));
+
+        for (long expected : List.of(5L, 10L, 20L, 40L, 60L, 60L)) {
+            assertThat(secondsUntilNextAttempt()).isBetween(expected - 3, expected);
+            makeDue();
+            outboxProcessor.trigger();
+        }
+    }
+
+    @Test
+    void 처리하는_동안_들어온_요청은_지워지지_않는다() {
+        PROXY.beforeNextBulk(() -> {
+            // 다른 인스턴스가 커밋했지만 아직 처리하지 못한 요청
+            outboxRepository.request(place.getId());
+        });
+
+        i18nAdminService.replacePlace(place.getId(), placeNames("First"));
+
+        assertThat(outboxRepository.findAll()).hasSize(1);
+        outboxProcessor.trigger();
+        assertThat(outboxRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void 다른_인스턴스가_먼저_끝낸_뒤_옛_값으로_덮어도_다시_맞춰진다() {
+        // 잠금을 함께 쓰지 않는 다른 인스턴스가 나중 변경을 먼저 끝낸다.
+        SearchReindexOutboxProcessor anotherInstance = new SearchReindexOutboxProcessor(
+            outboxRepository, beanFactory.createBean(LockerSuggestIndexSyncService.class), Runnable::run);
+        PROXY.beforeNextBulk(() -> CompletableFuture.runAsync(() -> {
+            transactionTemplate.executeWithoutResult(status -> {
+                jdbcTemplate.update("UPDATE place_translations SET name = 'Later ENGLISH'"
+                    + " WHERE place_id = ? AND language_code = 'en'", place.getId());
+                outboxRepository.request(place.getId());
+            });
+            anotherInstance.trigger();
+        }).get(30, TimeUnit.SECONDS));
+
+        i18nAdminService.replacePlace(place.getId(), placeNames("Earlier"));
+        assertThat(englishPlaceNames(place)).containsOnly("Earlier ENGLISH");
+
+        outboxProcessor.trigger();
+        assertThat(englishPlaceNames(place)).containsOnly("Later ENGLISH");
+        assertThat(outboxRepository.findAll()).isEmpty();
+    }
+
     private static void waitUntilDoneOrBlocked(CompletableFuture<Void> future) throws Exception {
         try {
             future.get(BLOCKED_WAIT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException ignored) {
             // 앞선 갱신이 끝나기를 기다리는 중이면 그대로 진행한다.
         }
+    }
+
+    private void makeDue() {
+        jdbcTemplate.update("UPDATE search_reindex_outbox SET next_attempt_at = now()");
+    }
+
+    private long secondsUntilNextAttempt() {
+        Instant nextAttemptAt = outboxRepository.findAll().getFirst().getNextAttemptAt();
+        return Math.round(Duration.between(Instant.now(), nextAttemptAt).toMillis() / 1000.0);
     }
 
     private static ElasticsearchProxy startProxy() {
