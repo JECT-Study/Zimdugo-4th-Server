@@ -2,6 +2,8 @@ package com.zimdugo.user.infrastructure.visitor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zimdugo.common.config.RedisClientConfig;
+import io.lettuce.core.resource.ClientResources;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Clock;
@@ -102,10 +104,18 @@ class VisitorRedisOutageTest {
         ).isEqualTo(Duration.ofSeconds(5)));
     }
 
+    @Test
+    void 장애가_길어져도_재연결_간격은_1초를_넘지_않는다() {
+        contextRunner().run(context -> assertThat(
+            context.getBean(ClientResources.class).reconnectDelay().createDelay(Integer.MAX_VALUE)
+        ).isEqualTo(Duration.ofSeconds(1)));
+    }
+
     private ApplicationContextRunner contextRunner() {
         return new ApplicationContextRunner()
             .withInitializer(VisitorRedisOutageTest::loadProductionProperties)
             .withConfiguration(AutoConfigurations.of(DataRedisAutoConfiguration.class))
+            .withUserConfiguration(RedisClientConfig.class)
             .withPropertyValues(
                 "spring.data.redis.host=" + REDIS.getHost(),
                 "spring.data.redis.port=" + REDIS.getMappedPort(6379));
