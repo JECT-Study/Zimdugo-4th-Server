@@ -24,7 +24,7 @@ class JwtAuthenticationFilterTest {
     @BeforeEach
     void setUp() {
         JwtTokenProvider provider = new JwtTokenProvider(
-            new JwtProperties("test-secret-key-must-be-32-bytes!!", 900L, 2592000L));
+            new JwtProperties("test-secret-key-must-be-32-bytes!!", 900L, 2592000L, 30L));
         provider.init();
         filter = new JwtAuthenticationFilter(provider, new AccessTokenValidationService(provider));
         tokens = provider.generateTokens(1L, "test@zimdugo.com", "USER", "sid");

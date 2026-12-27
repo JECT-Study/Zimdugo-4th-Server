@@ -1,12 +1,15 @@
 package com.zimdugo.auth.application;
 
 import com.zimdugo.auth.domain.AuthTokens;
+import com.zimdugo.auth.domain.IssuedRefreshToken;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -35,17 +38,14 @@ public class JwtTokenProvider {
     }
 
     public AuthTokens generateTokens(Long userId, String email, String role, String sid) {
-        String accessJti = UUID.randomUUID().toString();
-        String refreshJti = UUID.randomUUID().toString();
-
-        String accessToken = generateAccessToken(userId, email, role, sid, accessJti);
-        String refreshToken = generateRefreshToken(userId, sid, refreshJti);
-
-        return new AuthTokens(accessToken, refreshToken, sid);
+        return new AuthTokens(
+            generateAccessToken(userId, email, role, sid),
+            generateRefreshToken(userId, sid).value(),
+            sid
+        );
     }
 
-    @SuppressWarnings("checkstyle:ParameterNumber")
-    private String generateAccessToken(Long userId, String email, String role, String sid, String jti) {
+    public String generateAccessToken(Long userId, String email, String role, String sid) {
         Instant now = Instant.now();
         Instant expiry = now.plusSeconds(jwtProperties.accessTokenExpirationSeconds());
 
@@ -55,23 +55,37 @@ public class JwtTokenProvider {
             .claim("role", normalizeRole(role))
             .claim("sid", sid)
             .claim(TYPE_CLAIM, ACCESS_TOKEN_TYPE)
-            .id(jti)
+            .id(UUID.randomUUID().toString())
             .issuedAt(Date.from(now))
             .expiration(Date.from(expiry))
             .signWith(secretKey)
             .compact();
     }
 
-    private String generateRefreshToken(Long userId, String sid, String jti) {
-        Instant now = Instant.now();
-        Instant expiry = now.plusSeconds(jwtProperties.refreshTokenExpirationSeconds());
+    public IssuedRefreshToken generateRefreshToken(Long userId, String sid) {
+        String jti = UUID.randomUUID().toString();
+        Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+
+        return new IssuedRefreshToken(
+            signRefreshToken(userId, sid, jti, issuedAt),
+            jti,
+            issuedAt,
+            Duration.ofSeconds(jwtProperties.refreshTokenExpirationSeconds())
+        );
+    }
+
+    /**
+     * 같은 클레임을 같은 키로 서명하므로 jti와 발급 시각이 같으면 처음 발급한 것과 같은 토큰이 나온다.
+     */
+    public String signRefreshToken(Long userId, String sid, String jti, Instant issuedAt) {
+        Instant expiry = issuedAt.plusSeconds(jwtProperties.refreshTokenExpirationSeconds());
 
         return Jwts.builder()
             .subject(String.valueOf(userId))
             .claim("sid", sid)
             .claim(TYPE_CLAIM, REFRESH_TOKEN_TYPE)
             .id(jti)
-            .issuedAt(Date.from(now))
+            .issuedAt(Date.from(issuedAt))
             .expiration(Date.from(expiry))
             .signWith(secretKey)
             .compact();

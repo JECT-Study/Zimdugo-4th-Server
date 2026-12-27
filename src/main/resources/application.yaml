@@ -65,6 +65,9 @@ jwt:
   secret: ${JWT_SECRET:change-me-local-jwt-secret-key-32bytes!}
   access-token-expiration-seconds: 900
   refresh-token-expiration-seconds: 2592000
+  # 직전 refresh token을 받아 주는 시간. 첫 요청의 응답을 기다린 시간(화면의 요청 제한 10초)과
+  # 새로고침 뒤 다시 보낸 요청(최대 10초)에 화면이 다시 뜨는 시간 10초를 더했다.
+  refresh-token-grace-seconds: 30
 
 kakao:
   local:
