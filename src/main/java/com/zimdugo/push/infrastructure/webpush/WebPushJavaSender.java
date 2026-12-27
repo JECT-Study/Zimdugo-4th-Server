@@ -9,17 +9,12 @@ import com.zimdugo.push.domain.PushSubscription;
 import com.zimdugo.push.domain.WebPushSendResult;
 import com.zimdugo.push.domain.WebPushSender;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import nl.martijndwars.webpush.Encoding;
 import nl.martijndwars.webpush.Notification;
 import nl.martijndwars.webpush.PushService;
-import org.apache.http.HttpResponse;
-import org.apache.http.nio.client.HttpAsyncClient;
 import org.springframework.stereotype.Component;
 
 @Slf4j
@@ -31,10 +26,9 @@ public class WebPushJavaSender implements WebPushSender {
     private static final int GONE_STATUS = 410;
     private static final int SUCCESS_STATUS_MIN = 200;
     private static final int SUCCESS_STATUS_MAX = 299;
-    private static final int TIMEOUT_STATUS = -1;
 
     private final WebPushServiceFactory webPushServiceFactory;
-    private final HttpAsyncClient webPushHttpClient;
+    private final WebPushHttpClient webPushHttpClient;
     private final ObjectMapper objectMapper;
     private final PushReminderDispatchProperties properties;
 
@@ -56,9 +50,10 @@ public class WebPushJavaSender implements WebPushSender {
                 .ttl(properties.getDeliveryTtlSeconds())
                 .build();
             // PushService.sendAsync는 보낼 때마다 HTTP 클라이언트를 새로 만들므로 요청만 만들고 공유 클라이언트로 보낸다.
-            return toResult(awaitResponse(
-                webPushHttpClient.execute(pushService.preparePost(notification, Encoding.AES128GCM), null)
-            ));
+            return toResult(webPushHttpClient.execute(pushService.preparePost(notification, Encoding.AES128GCM)));
+        } catch (TimeoutException exception) {
+            log.warn("웹 푸시 발송 응답 대기 시간 초과. timeoutMillis={}", properties.getDeliveryTimeoutMillis());
+            return WebPushSendResult.RETRYABLE_FAILURE;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return WebPushSendResult.RETRYABLE_FAILURE;
@@ -66,22 +61,6 @@ public class WebPushJavaSender implements WebPushSender {
             // 작업 완료 여부는 scheduler가 결정하므로 여기서는 재시도 가능한 결과만 반환한다.
             log.warn("웹 푸시 발송 실패. cause={}", exception.toString());
             return WebPushSendResult.RETRYABLE_FAILURE;
-        }
-    }
-
-    private int awaitResponse(Future<HttpResponse> response) throws InterruptedException, ExecutionException {
-        try {
-            // 푸시 서비스가 응답하지 않아도 공유 스케줄러 스레드가 무기한 묶이지 않도록 대기 시간을 제한한다.
-            return response.get(properties.getDeliveryTimeoutMillis(), TimeUnit.MILLISECONDS)
-                .getStatusLine()
-                .getStatusCode();
-        } catch (TimeoutException exception) {
-            response.cancel(true);
-            log.warn("웹 푸시 발송 응답 대기 시간 초과. timeoutMillis={}", properties.getDeliveryTimeoutMillis());
-            return TIMEOUT_STATUS;
-        } catch (InterruptedException exception) {
-            response.cancel(true);
-            throw exception;
         }
     }
 
