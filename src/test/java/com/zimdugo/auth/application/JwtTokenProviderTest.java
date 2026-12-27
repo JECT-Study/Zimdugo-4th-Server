@@ -31,7 +31,7 @@ class JwtTokenProviderTest {
         var tokens = jwtTokenProvider.generateTokens(userId, email, "USER", sid);
         String at = tokens.accessToken();
 
-        assertThat(jwtTokenProvider.validateToken(at)).isTrue();
+        assertThat(jwtTokenProvider.isValidAccessToken(at)).isTrue();
         assertThat(jwtTokenProvider.getUserId(at)).isEqualTo(userId);
         assertThat(jwtTokenProvider.getSid(at)).isEqualTo(sid);
         assertThat(jwtTokenProvider.getClaims(at).get("role", String.class)).isEqualTo("USER");
@@ -48,7 +48,7 @@ class JwtTokenProviderTest {
         var tokens = jwtTokenProvider.generateTokens(userId, null, "USER", sid);
         String rt = tokens.refreshToken();
 
-        assertThat(jwtTokenProvider.validateToken(rt)).isTrue();
+        assertThat(jwtTokenProvider.isValidRefreshToken(rt)).isTrue();
         assertThat(jwtTokenProvider.getUserId(rt)).isEqualTo(userId);
         assertThat(jwtTokenProvider.getSid(rt)).isEqualTo(sid);
         assertThat(jwtTokenProvider.getClaims(rt).get("typ", String.class)).isEqualTo("RT");
@@ -70,13 +70,13 @@ class JwtTokenProviderTest {
         var tokens = jwtTokenProvider.generateTokens(1L, null, "USER", "sid");
         String tampered = tokens.accessToken() + "tampered";
 
-        assertThat(jwtTokenProvider.validateToken(tampered)).isFalse();
+        assertThat(jwtTokenProvider.isValidAccessToken(tampered)).isFalse();
     }
 
     @Test
     @DisplayName("Malformed token fails validation")
     void malformedToken_failsValidation() {
-        assertThat(jwtTokenProvider.validateToken("not-a-jwt-token")).isFalse();
+        assertThat(jwtTokenProvider.isValidAccessToken("not-a-jwt-token")).isFalse();
     }
 
     @Test
@@ -91,7 +91,7 @@ class JwtTokenProviderTest {
         expiredProvider.init();
 
         var tokens = expiredProvider.generateTokens(1L, null, "USER", "sid");
-        assertThat(expiredProvider.validateToken(tokens.accessToken())).isFalse();
+        assertThat(expiredProvider.isValidAccessToken(tokens.accessToken())).isFalse();
     }
 
     @Test
@@ -104,5 +104,14 @@ class JwtTokenProviderTest {
         assertThat(authentication.getAuthorities())
             .extracting(authority -> authority.getAuthority())
             .containsExactly("ROLE_ADMIN");
+    }
+
+    @Test
+    @DisplayName("Token type is checked by the typ claim")
+    void tokenType_isChecked() {
+        var tokens = jwtTokenProvider.generateTokens(1L, null, "USER", "sid");
+
+        assertThat(jwtTokenProvider.isValidAccessToken(tokens.refreshToken())).isFalse();
+        assertThat(jwtTokenProvider.isValidRefreshToken(tokens.accessToken())).isFalse();
     }
 }

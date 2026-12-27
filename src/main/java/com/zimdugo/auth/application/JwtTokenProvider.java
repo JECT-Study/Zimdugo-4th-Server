@@ -22,6 +22,10 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class JwtTokenProvider {
 
+    private static final String TYPE_CLAIM = "typ";
+    private static final String ACCESS_TOKEN_TYPE = "AT";
+    private static final String REFRESH_TOKEN_TYPE = "RT";
+
     private final JwtProperties jwtProperties;
     private SecretKey secretKey;
 
@@ -50,7 +54,7 @@ public class JwtTokenProvider {
             .claim("email", email)
             .claim("role", normalizeRole(role))
             .claim("sid", sid)
-            .claim("typ", "AT")
+            .claim(TYPE_CLAIM, ACCESS_TOKEN_TYPE)
             .id(jti)
             .issuedAt(Date.from(now))
             .expiration(Date.from(expiry))
@@ -65,7 +69,7 @@ public class JwtTokenProvider {
         return Jwts.builder()
             .subject(String.valueOf(userId))
             .claim("sid", sid)
-            .claim("typ", "RT")
+            .claim(TYPE_CLAIM, REFRESH_TOKEN_TYPE)
             .id(jti)
             .issuedAt(Date.from(now))
             .expiration(Date.from(expiry))
@@ -73,9 +77,17 @@ public class JwtTokenProvider {
             .compact();
     }
 
-    public boolean validateToken(String token) {
+    public boolean isValidAccessToken(String token) {
+        return isValid(token, ACCESS_TOKEN_TYPE);
+    }
+
+    public boolean isValidRefreshToken(String token) {
+        return isValid(token, REFRESH_TOKEN_TYPE);
+    }
+
+    private boolean isValid(String token, String type) {
         try {
-            Jwts.parser().verifyWith(secretKey).build().parseSignedClaims(token);
+            Jwts.parser().verifyWith(secretKey).require(TYPE_CLAIM, type).build().parseSignedClaims(token);
             return true;
         } catch (Exception e) {
             return false;

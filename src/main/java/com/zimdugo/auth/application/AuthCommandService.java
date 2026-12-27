@@ -56,7 +56,7 @@ public class AuthCommandService {
             throw new BusinessException(ErrorCode.REFRESH_TOKEN_NOT_FOUND);
         }
 
-        if (!jwtTokenProvider.validateToken(refreshToken)) {
+        if (!jwtTokenProvider.isValidRefreshToken(refreshToken)) {
             throw new BusinessException(ErrorCode.INVALID_REFRESH_TOKEN);
         }
     }
@@ -80,14 +80,14 @@ public class AuthCommandService {
     }
 
     private LogoutTarget extractLogoutTarget(String refreshToken, String accessToken) {
-        if (refreshToken != null && !refreshToken.isBlank() && jwtTokenProvider.validateToken(refreshToken)) {
+        if (refreshToken != null && !refreshToken.isBlank() && jwtTokenProvider.isValidRefreshToken(refreshToken)) {
             return new LogoutTarget(
                 jwtTokenProvider.getUserId(refreshToken),
                 jwtTokenProvider.getSid(refreshToken)
             );
         }
 
-        if (accessToken != null && !accessToken.isBlank() && jwtTokenProvider.validateToken(accessToken)) {
+        if (accessToken != null && !accessToken.isBlank() && jwtTokenProvider.isValidAccessToken(accessToken)) {
             return new LogoutTarget(
                 jwtTokenProvider.getUserId(accessToken),
                 jwtTokenProvider.getSid(accessToken)
