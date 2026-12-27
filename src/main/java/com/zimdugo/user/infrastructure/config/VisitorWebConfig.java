@@ -3,6 +3,7 @@ package com.zimdugo.user.infrastructure.config;
 import com.zimdugo.user.infrastructure.visitor.VisitorInterceptor;
 import java.time.Clock;
 import java.time.ZoneId;
+import java.util.concurrent.Executor;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -22,6 +23,7 @@ public class VisitorWebConfig implements WebMvcConfigurer {
 
     private final ApplicationEventPublisher eventPublisher;
     private final StringRedisTemplate stringRedisTemplate;
+    private final Executor visitorLogExecutor;
 
     @Value("${visitor.cookie.secure:false}")
     private boolean visitorCookieSecure;
@@ -31,6 +33,7 @@ public class VisitorWebConfig implements WebMvcConfigurer {
         return new VisitorInterceptor(
             eventPublisher,
             stringRedisTemplate,
+            visitorLogExecutor,
             Clock.system(SEOUL_ZONE),
             visitorCookieSecure
         );

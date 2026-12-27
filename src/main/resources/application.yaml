@@ -15,6 +15,13 @@ spring:
   jpa:
     open-in-view: false
 
+  data:
+    redis:
+      # 미설정 시 기본값은 60초. 화면의 요청 제한(10초)보다 짧게 두되, Redis가 몇 초 멈췄다 돌아와도
+      # 토큰 재발급이 실패하지 않게 한다. 실패로 응답한 뒤 교체만 실행되면 세션이 폐기될 수 있다.
+      timeout: ${REDIS_COMMAND_TIMEOUT:5s}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:500ms}
+
   security:
     oauth2:
       client:
